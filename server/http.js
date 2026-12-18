@@ -12,7 +12,7 @@ function asyncSafe(r) {
   return r;
 }
 
-function createApp(core, { secureCookies = false } = {}) {
+function createApp(core, { secureCookies = false, version = 'dev', apkInfo = async () => null } = {}) {
   const app = asyncSafe(express());
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -22,7 +22,7 @@ function createApp(core, { secureCookies = false } = {}) {
     res.set({
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-      'Permissions-Policy': 'camera=(self), geolocation=(), microphone=()',
+      'Permissions-Policy': 'camera=(self), bluetooth=(self), geolocation=(), microphone=()',
     });
     next();
   });
@@ -52,6 +52,9 @@ function createApp(core, { secureCookies = false } = {}) {
 
   // ---- health (used by Render; no auth, no data) ----
   app.get('/api/health', async (req, res) => { await core.db.query('SELECT 1'); res.json({ ok: true }); });
+
+  // ---- version (auto-update checks; no auth, no data) ----
+  app.get('/api/version', async (req, res) => { res.json({ version, apk: await apkInfo().catch(() => null) }); });
 
   // ---- auth ----
   app.post('/api/auth/login', async (req, res) => {

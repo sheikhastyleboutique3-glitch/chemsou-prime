@@ -1,15 +1,24 @@
-# Builds the Chemsou Prime Android APK (a WebView wrapper that opens the server with camera permission)
-# and publishes it as a GitHub Release, so phones can download it from the repository's Releases page.
-# Run manually: Actions -> "Build Android APK" -> Run workflow (optionally change the server address).
+# Builds the Chemsou Prime Android APK (a WebView wrapper that opens the server, with camera + Bluetooth)
+# and publishes it as a GitHub Release. Installed apps see the new release and offer the download.
+# Runs automatically when the Android wrapper changes on main, or manually from Actions -> "Build Android APK".
 name: Build Android APK
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
     inputs:
       server_url:
         description: "Server address (https)"
         required: true
         default: "https://chemsou-prime.onrender.com"
+      publish:
+        description: "Publish as a release (only on main)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write   # needed only to create the release that hosts the APK
@@ -26,7 +35,9 @@ jobs:
       run:
         working-directory: android-app
     env:
-      SERVER_URL: ${{ github.event.inputs.server_url }}
+      SERVER_URL: ${{ github.event.inputs.server_url || 'https://chemsou-prime.onrender.com' }}
+      APK_BUILD: ${{ github.run_number }}
+      PUBLISH: ${{ github.ref_name == 'main' && (github.event_name == 'push' || github.event.inputs.publish == 'true') }}
     steps:
       # actions/checkout cannot fetch SHA-256 repositories (this repo uses them); plain git clone detects the format.
       - name: Checkout (SHA-256 repository)
@@ -54,14 +65,32 @@ jobs:
           node configure.js --patch-manifest
           npx cap sync android
 
+      - name: Select signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.CP_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.CP_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/key.p12"
+            echo "CP_KEYSTORE=$RUNNER_TEMP/key.p12" >> "$GITHUB_ENV"
+            echo "CP_KEYSTORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "Using signing key from repository secrets"
+          else
+            echo "CP_KEYSTORE=$PWD/signing/chemsou-prime.p12" >> "$GITHUB_ENV"
+            echo "CP_KEYSTORE_PASS=chemsou-prime-apk" >> "$GITHUB_ENV"
+            echo "Using the repository signing key (android-app/signing)"
+          fi
+          echo "CP_KEY_ALIAS=chemsou" >> "$GITHUB_ENV"
+
       - name: Build APK
         working-directory: android-app/android
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Rename APK
+      - name: Rename APK and show signature
         run: |
           mkdir -p ../dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk "../dist/chemsou-prime-${{ github.run_number }}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "../dist/chemsou-prime-${APK_BUILD}.apk"
+          keytool -printcert -jarfile "../dist/chemsou-prime-${APK_BUILD}.apk" | grep -E "Owner|SHA256"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,10 +98,11 @@ jobs:
           path: dist/*.apk
 
       - name: Publish release
+        if: env.PUBLISH == 'true'
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-${{ github.run_number }}" dist/*.apk \
-            --title "Chemsou Prime APK #${{ github.run_number }}" \
-            --notes "Android app for: ${SERVER_URL}. Download the .apk file below on the phone and install it."
+          gh release create "apk-${APK_BUILD}" dist/*.apk \
+            --title "Chemsou Prime APK #${APK_BUILD}" \
+            --notes "Android app for: ${SERVER_URL}. Download the .apk file below on the phone and install it (it updates the existing app)."

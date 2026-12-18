@@ -1,6 +1,8 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, askNote, modal, debounce } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, askNote, modal, debounce, beep } from './util.js';
 import { get, post, NetError, ApiError, enqueue, newOpKey, queued, rejected, clearRejected, onQueueChange, flushQueue, cacheParcels, cachedParcels } from './api.js';
 import { openScanner } from './scanner.js';
+import { pushScanHandler, toLatinTracking } from './hid.js';
+import { bulk, bulkSection, addToSelection } from './bulk.js';
 
 const stat = (label, value, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const pendingKey = (tn) => queued().some((q) => q.tracking === tn);
@@ -21,14 +23,25 @@ async function lookup(tn) {
 export async function scanFlow() {
   await openScanner({
     title: 'سكان الطرد', continuous: false,
-    async onCode(code) {
+    onCode: openCode,
+  });
+}
+// Shared by the camera and by Bluetooth/USB scanners: verify the code, then open the parcel.
+async function openCode(code) {
       try { await lookup(code); location.hash = `#/p/${encodeURIComponent(code)}`; return { kind: 'ok', message: 'تم العثور على الطرد' }; }
       catch (e) {
         if (e instanceof ApiError && e.code === 'UNKNOWN_TRACKING') return { kind: 'err', message: 'UNKNOWN TRACKING NUMBER\nرقم تتبع غير معروف' };
         if (e instanceof ApiError && e.code === 'NOT_YOURS') return { kind: 'err', message: 'هذا الطرد غير مسند إليك' };
         return { kind: 'err', message: e.message };
       }
-    },
+}
+function hidOpen() {
+  return pushScanHandler(async (raw) => {
+    if (bulk.on && location.hash.replace(/^#\/?/, '') === '') { // multi-select mode: a scan adds the parcel to the selection
+      const r = await addToSelection(raw); beep(r.kind); toast(`${toLatinTracking(raw)}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'warn', 2500); return;
+    }
+    const r = await openCode(toLatinTracking(raw));
+    beep(r.kind); if (r.kind !== 'ok') toast(`${raw}: ${r.message.split('\n').pop()}`, 'err', 4000);
   });
 }
 
@@ -36,7 +49,7 @@ function searchBox() {
   const input = h('input', { class: 'input mono', placeholder: 'بحث برقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const res = h('div');
   const run = debounce(async () => {
-    const q = input.value.trim(); clear(res); if (q.length < 2) return;
+    const q = toLatinTracking(input.value).trim(); clear(res); if (q.length < 2) return;
     try {
       const { parcels } = await get(`/api/my/parcels?status=OUTSTANDING&q=${encodeURIComponent(q)}`);
       const all = parcels.length ? parcels : (await get(`/api/my/parcels?q=${encodeURIComponent(q)}`)).parcels;
@@ -44,7 +57,7 @@ function searchBox() {
     } catch (e) { res.append(h('p', { class: 'muted' }, e.message)); }
   }, 300);
   input.addEventListener('input', run);
-  return h('form', { onSubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v) location.hash = `#/p/${encodeURIComponent(v)}`; } }, h('div', { class: 'row gap' }, input, h('button', { class: 'btn primary' }, 'فتح')), res);
+  return h('form', { onSubmit: (e) => { e.preventDefault(); const v = toLatinTracking(input.value).trim(); if (v) location.hash = `#/p/${encodeURIComponent(v)}`; } }, h('div', { class: 'row gap' }, input, h('button', { class: 'btn primary' }, 'فتح')), res);
 }
 function parcelList(list, empty) {
   if (!list.length) return h('p', { class: 'muted center' }, empty);
@@ -65,11 +78,11 @@ export async function homeView(root) {
         s.unaccounted ? h('div', { class: 'notice bad' }, `يوجد ${s.unaccounted} طرد غير محسوم. يرجى مراجعة المدير.`) : null,
         h('button', { class: 'btn big primary scan-cta', onClick: scanFlow }, '📷 سكان الطرد', h('small', null, 'SCAN BARCODE')),
         searchBox(),
-        h('h3', null, 'الطرود في عهدتي'), parcelList(list.parcels, 'لا توجد طرود متبقية 🎉'));
+        bulkSection(list.parcels, load));
     } catch (e) {
       const cached = cachedParcels();
       nodes.push(h('div', { class: 'notice warn' }, e instanceof NetError ? 'أنت غير متصل. يتم عرض آخر نسخة محفوظة من طرودك.' : e.message),
-        h('button', { class: 'btn big primary scan-cta', onClick: scanFlow }, '📷 سكان الطرد'), searchBox(), parcelList(cached, 'لا توجد بيانات محفوظة'));
+        h('button', { class: 'btn big primary scan-cta', onClick: scanFlow }, '📷 سكان الطرد'), searchBox(), bulkSection(cached, load));
     }
     const q = queued(), rj = rejected();
     if (q.length) nodes.unshift(h('div', { class: 'notice warn' }, `⏳ ${q.length} عملية بانتظار المزامنة (غير محفوظة في الخادم بعد). `, h('button', { class: 'btn small', onClick: flushQueue }, 'مزامنة الآن')));
@@ -77,14 +90,17 @@ export async function homeView(root) {
       rj.map((x) => h('div', null, h('span', { class: 'mono' }, x.tracking), ' — ', x.reason)), h('button', { class: 'btn small', onClick: () => { clearRejected(); load(); } }, 'تم الاطلاع')));
     clear(holder).append(...nodes.filter(Boolean));
   }
+  const offHid = hidOpen(); // before the first load, so a scan made while the screen is loading still counts
   await load();
   const off = onQueueChange(load);
-  return { refresh: load, dispose: off };
+  return { refresh: load, dispose: () => { off(); offHid(); } };
 }
 
 export async function scanView(root) {
   root.append(h('div', { class: 'center' }, h('button', { class: 'btn big primary scan-cta', onClick: scanFlow }, '📷 سكان الطرد'), h('div', { class: 'spacer' }), searchBox()));
+  const offHid = hidOpen();
   scanFlow().then(() => { if (location.hash === '#/scan') location.hash = '#/'; });
+  return { dispose: offHid };
 }
 
 export async function parcelView(root, tn) {
@@ -124,7 +140,7 @@ export async function parcelView(root, tn) {
       h('h3', null, 'السجل'), timeline(p.events), h('a', { class: 'btn', href: '#/' }, 'رجوع'));
   }
   await load();
-  return { refresh: load };
+  return { refresh: load, dispose: hidOpen() };
 }
 const actionLabel = (a) => ({ DELIVERED: 'تم التوصيل', CANCELLED: 'تم الإلغاء', RETURNED: 'مرتجع' }[a] || a);
 const explain = (s) => ({ RETURNED_TO_WAREHOUSE: 'تم استلام هذا الطرد في المستودع.', RETURN_PENDING: 'تم الإعلان عن إرجاعه، بانتظار استلام المدير.', UNACCOUNTED: 'طرد غير محسوم. راجع المدير.', IN_WAREHOUSE: 'الطرد في المستودع.' }[s] || '');

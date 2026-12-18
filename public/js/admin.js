@@ -1,7 +1,8 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download, beep } from './util.js';
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { timeline } from './dist.js';
+import { pushScanHandler, toLatinTracking } from './hid.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -20,7 +21,7 @@ export async function homeView(root) {
         stat('مرتجعات بانتظار الاستلام', d.returnPending, 'bad', '#/list/RETURN_PENDING'), stat('المرتجعات المستلمة', d.returned, 'good', '#/list/RETURNED_TO_WAREHOUSE'),
         stat('طرود غير محسومة', d.unaccounted, d.unaccounted ? 'bad' : '', '#/list/UNACCOUNTED')),
       h('p', { class: 'muted' }, `المخزون الفعلي بالمستودع: ${d.physicalWarehouse} · العهدة الفعلية عند الموزعين: ${d.withDistributors} · المجموع يطابق: ${d.total}`),
-      h('div', { class: 'quick' }, [['👥', 'إدارة الموزعين', '#/distributors'], ['📦', 'توزيع الطرود', '#/assign'], ['📥', 'RECEIVER – استلام المرتجعات', '#/receiver'], ['🔎', 'البحث عن Tracking', '#/search'], ['📊', 'التقارير اليومية', '#/reports'], ['🧾', 'سجل العمليات', '#/log']]
+      h('div', { class: 'quick' }, [['👥', 'إدارة الموزعين', '#/distributors'], ['📦', 'توزيع الطرود', '#/assign'], ['📥', 'RECEIVER – استلام المرتجعات', '#/receiver'], ['🔎', 'البحث عن Tracking', '#/search'], ['📊', 'التقارير اليومية', '#/reports'], ['🧾', 'سجل العمليات', '#/log'], ['🏷️', 'طباعة ملصقات', '#/labels']]
         .map(([i, t, href]) => h('a', { class: 'quick-item', href }, h('span', { class: 'qi' }, i), t))),
       h('h3', null, 'الموزعون'),
       table(['الموزع', 'في العهدة', 'غير محسوم', 'الحالة'], d.perDistributor.map((x) => h('tr', { class: 'click', onClick: () => { location.hash = `#/distributor/${x.id}`; } }, h('td', null, x.name), h('td', null, x.custody), h('td', null, x.unaccounted), h('td', null, x.active ? 'مفعّل' : 'موقوف')))));
@@ -74,6 +75,7 @@ export async function distributorView(root, id) {
       h('h3', null, `الطرود في العهدة (${parcels.length})`),
       parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);
         return h('label', { class: 'list-item' }, cb, h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), statusBadge(p.status)); })) : h('p', { class: 'muted' }, 'لا توجد طرود في العهدة'),
+      parcels.length ? h('button', { class: 'btn', onClick: () => { const all = [...checks.values()].every((c) => c.checked); checks.forEach((c) => { c.checked = !all; }); } }, '☑ اختيار الكل / إلغاء') : null,
       parcels.length ? h('button', { class: 'btn bad', onClick: async () => {
         const sel = [...checks].filter(([, c]) => c.checked).map(([t]) => t); if (!sel.length) return toast('حدد طروداً أولاً', 'warn');
         const note = await askNote(`تحديد ${sel.length} طرد كغير محسوم`); if (note === undefined) return;
@@ -122,18 +124,20 @@ export async function assignView(root) {
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const paste = h('textarea', { class: 'input mono', rows: '5', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (كل رقم في سطر أو مفصولة بمسافة/فاصلة)' });
   const preview = h('div');
-  const parsePaste = () => paste.value.split(/[\s,;]+/).filter(Boolean);
+  const parsePaste = () => toLatinTracking(paste.value).split(/[\s,;]+/).filter(Boolean);
 
   root.append(h('h2', null, 'توزيع الطرود'), h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { if (!needDist()) return; await openScanner({ title: `إسناد إلى ${distName()}`, continuous: true, extra: mkCounters(), onCode: assignOne }); paintCounters(); toast(`انتهت الجلسة: أُسند ${S.assigned} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!needDist() || !manual.value.trim()) return; const r = await assignOne(manual.value.trim()); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!needDist() || !v) return; const r = await assignOne(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
     h('h3', null, 'لصق قائمة'), paste,
     h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn', onClick: async () => { if (!needDist()) return; const list = parsePaste(); if (!list.length) return;
         try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة'),
       h('button', { class: 'btn', onClick: async () => { const list = parsePaste(); if (!list.length) return; try { const r = await post('/api/admin/parcels/register', { trackingNumbers: list }); toast(`سُجّل ${r.registered} طرد في المستودع، مكرر ${r.duplicates}، غير صالح ${r.invalid}`, 'ok', 5000); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تسجيل في المستودع فقط')),
     preview, h('h3', null, 'سجل الجلسة'), logBox,
-    h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'));
+    h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'),
+      h('button', { class: 'btn', onClick: () => { const list = S.log.filter((r) => r.result === 'ASSIGNED').map((r) => r.tracking); if (!list.length) return toast('لا توجد طرود مسندة في هذه الجلسة', 'warn'); sessionStorage.setItem('cp_label_queue', JSON.stringify([...new Set(list)])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصقات هذه الجلسة')));
 
   function showPreview(r, list) {
     const bad = r.results.filter((x) => x.result !== 'WILL_ASSIGN');
@@ -142,6 +146,12 @@ export async function assignView(root) {
       h('button', { class: 'btn primary', disabled: r.assigned === 0, onClick: async () => { try { const f = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list }); S.scanned += f.scanned; S.assigned += f.assigned; S.duplicates += f.duplicates; S.errors += f.errors; S.log.unshift(...f.results.reverse()); paintCounters(); paintLog(); clear(preview); paste.value = ''; toast(`أُسند ${f.assigned} طرد إلى ${f.distributorName}`, 'ok'); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تأكيد الإسناد')));
   }
   paintChips(); paintCounters(); paintLog();
+  // Bluetooth/USB scanner: each scan is assigned immediately, same as the camera
+  const release = pushScanHandler(async (raw) => {
+    if (!needDist()) { beep('err'); return; }
+    const r = await assignOne(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 2500);
+  });
+  return { dispose: release };
 }
 
 // ============ RECEIVER ============
@@ -193,10 +203,12 @@ export async function receiverView(root) {
     h('select', { class: 'input', onChange: (e) => { expected = e.target.value; } }, h('option', { value: '' }, 'أي موزع'), distributors.map((d) => h('option', { value: d.id }, d.name))),
     mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'RECEIVER', continuous: true, extra: mkCounters(), onCode }); paint(); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = manual.value.trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
     h('div', { class: 'notice' }, 'لا يتغير المخزون إلا بعد الضغط على «تأكيد الجلسة». القائمة محفوظة على هذا الجهاز حتى تؤكدها.'),
     listBox, commitBtn);
   paint();
+  const release = pushScanHandler(async (raw) => { const r = await onCode(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 3000); });
+  return { dispose: release };
 }
 
 // ============ SEARCH ============
@@ -211,10 +223,11 @@ export async function searchView(root, tn) {
   const suggest = debounce(async () => { const q = input.value.trim(); clear(sug); if (q.length < 3) return; try { const { results } = await get(`/api/admin/search?q=${encodeURIComponent(q)}`); sug.append(h('div', { class: 'list' }, results.map((r) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(r.tracking)}` }, mono(r.tracking), r.distributor || '', statusBadge(r.status))))); } catch { /* ignore */ } }, 300);
   input.addEventListener('input', suggest);
   root.append(h('h2', null, 'البحث عن Tracking'),
-    h('form', { class: 'row gap', onSubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v) location.hash = `#/search/${encodeURIComponent(v)}`; } }, input, h('button', { class: 'btn primary' }, 'بحث'),
+    h('form', { class: 'row gap', onSubmit: (e) => { e.preventDefault(); const v = toLatinTracking(input.value).trim(); if (v) location.hash = `#/search/${encodeURIComponent(v)}`; } }, input, h('button', { class: 'btn primary' }, 'بحث'),
       h('button', { class: 'btn', type: 'button', onClick: () => openScanner({ title: 'بحث', continuous: false, onCode: async (c) => { location.hash = `#/search/${encodeURIComponent(c)}`; return { kind: 'ok', message: 'تم' }; } }) }, '📷')),
     sug, out);
   if (tn) await show(tn);
+  return { dispose: pushScanHandler((raw) => { location.hash = `#/search/${encodeURIComponent(toLatinTracking(raw))}`; }) };
 }
 function parcelCard(d, reload) {
   const row = (l, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, l), h('span', null, v ?? '—'));
@@ -223,6 +236,7 @@ function parcelCard(d, reload) {
     row('المسؤول الحالي', d.responsible), row('آخر موزع', d.lastDistributor), row('الموقع الحالي', { WAREHOUSE: 'المستودع', DISTRIBUTOR: 'عهدة الموزع', CUSTOMER: 'سُلّم للزبون', UNKNOWN: 'غير معروف' }[d.custody]),
     row('تاريخ التسجيل', fmt(d.registeredAt)), row('تاريخ الإسناد', fmt(d.assignedAt)), row('تاريخ التوصيل', fmt(d.deliveredAt)), row('تاريخ الإلغاء', fmt(d.cancelledAt)), row('تاريخ إعلان المرتجع', fmt(d.returnDeclaredAt)), row('تاريخ الاستلام الفعلي', fmt(d.receivedAt))),
     h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn', onClick: () => { sessionStorage.setItem('cp_label_queue', JSON.stringify([d.tracking])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصق'),
       d.status === 'ASSIGNED' ? h('button', { class: 'btn', onClick: async () => { if (await confirmBox('تراجع عن الإسناد', 'سيعود الطرد إلى المستودع.')) act(() => post('/api/admin/unassign', { tracking: d.tracking })); } }, 'تراجع عن الإسناد') : null,
       ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'].includes(d.status) ? h('button', { class: 'btn bad', onClick: async () => { const n = await askNote('تحديد كغير محسوم'); if (n !== undefined) act(() => post('/api/admin/unaccounted', { trackingNumbers: [d.tracking], note: n })); } }, 'تحديد كغير محسوم') : null,
       d.status === 'UNACCOUNTED' ? [h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد مع الموزع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'ASSIGNED', note: n })); } }, 'إعادته لعهدة الموزع'),
@@ -291,9 +305,19 @@ export async function settingsView(root) {
     h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
     h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
     h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
-    passwordForm(), h('h3', null, 'سجل التدقيق'),
+    scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
     h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
 }
+// Pair the Bluetooth scanner with the phone (Android Settings > Bluetooth), set it to keyboard/HID mode, then test here.
+export function scannerTestCard() {
+  const out = h('div', { class: 'mono big-tn' }, '—');
+  const box = h('div', { class: 'card' }, h('h3', null, 'اختبار قارئ البلوتوث / USB'),
+    h('p', { class: 'muted' }, 'اربط القارئ بالهاتف من إعدادات البلوتوث في أندرويد (وضع لوحة المفاتيح HID)، ثم امسح أي باركود أو QR هنا دون الضغط على أي حقل.'), out);
+  const release = pushScanHandler((raw) => { out.textContent = toLatinTracking(raw); beep('ok'); });
+  new MutationObserver((_, mo) => { if (!box.isConnected) { release(); mo.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
+  return box;
+}
+
 export function passwordForm() {
   const o = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الحالية', autocomplete: 'current-password', required: '' });
   const n = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الجديدة (8 أحرف على الأقل)', autocomplete: 'new-password', minlength: '8', required: '' });

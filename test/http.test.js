@@ -142,3 +142,16 @@ test('HTTP: SSE stream delivers scoped realtime events', async () => {
     sa.stop(); ss.stop(); sho.stop();
   } finally { s.close(); }
 });
+
+test('HTTP: version endpoint for auto-update is public and carries no data', async () => {
+  const w = await makeWorld();
+  const server = createApp(w.core, { version: 'abc123', apkInfo: async () => ({ build: 5, url: 'https://example.com/a.apk' }) }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/api/version`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { version: 'abc123', apk: { build: 5, url: 'https://example.com/a.apk' } });
+    assert.match(r.headers.get('permissions-policy'), /bluetooth=\(self\)/);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+  } finally { server.close(); }
+});

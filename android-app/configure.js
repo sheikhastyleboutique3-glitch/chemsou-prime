@@ -12,6 +12,7 @@ if (!url || url.protocol !== 'https:' || url.username || url.password) {
   process.exit(1);
 }
 const server = url.origin;
+const build = Math.max(1, parseInt(process.env.APK_BUILD || '1', 10) || 1);
 
 if (process.argv.includes('--patch-manifest')) {
   const file = path.join(__dirname, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
@@ -22,6 +23,34 @@ if (process.argv.includes('--patch-manifest')) {
   if (!xml.includes('android.hardware.camera')) xml = xml.replace('<application', '<uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application');
   fs.writeFileSync(file, xml);
   console.log('AndroidManifest patched:', file);
+
+  // Stable signing key + increasing versionCode, so a new APK installs over the old one (Android rejects a different key).
+  const gradle = path.join(__dirname, 'android', 'app', 'build.gradle');
+  let g = fs.readFileSync(gradle, 'utf8');
+  if (!g.includes('chemsouStable')) {
+    g += `
+// --- added by configure.js ---
+android {
+    defaultConfig {
+        versionCode ${build}
+        versionName "1.${build}"
+    }
+    signingConfigs {
+        chemsouStable {
+            storeFile file(System.getenv("CP_KEYSTORE"))
+            storePassword System.getenv("CP_KEYSTORE_PASS")
+            keyAlias System.getenv("CP_KEY_ALIAS")
+            keyPassword System.getenv("CP_KEYSTORE_PASS")
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.chemsouStable }
+    }
+}
+`;
+    fs.writeFileSync(gradle, g);
+    console.log('build.gradle patched: versionCode', build);
+  }
   process.exit(0);
 }
 
@@ -30,7 +59,8 @@ const config = {
   appName: 'Chemsou Prime',
   webDir: 'www',
   server: { url: server, cleartext: false, allowNavigation: [url.host], errorPath: 'error.html' },
-  android: { allowMixedContent: false },
+  // The web app reads this to know which APK build is installed and to offer newer ones.
+  android: { allowMixedContent: false, appendUserAgent: `ChemsouPrimeApk/${build}` },
 };
 fs.writeFileSync(path.join(__dirname, 'capacitor.config.json'), JSON.stringify(config, null, 2));
 

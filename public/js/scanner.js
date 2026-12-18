@@ -1,4 +1,5 @@
 import { h, beep, toast } from './util.js';
+import { pushScanHandler, toLatinTracking } from './hid.js';
 
 // Real camera scanner (rear camera) built on html5-qrcode (vendored in /vendor). It uses the browser's native
 // BarcodeDetector when present (fast on Android Chrome) and falls back to the bundled ZXing decoder.
@@ -35,7 +36,7 @@ export function openScanner({ title = 'سكان الباركود', continuous = 
       errBox, retry,
       extra,
       h('div', { class: 'scanner-tools' }, torchBtn,
-        h('form', { class: 'row gap grow', onSubmit: (e) => { e.preventDefault(); const v = manual.value.trim(); if (v) { manual.value = ''; handle(v, true); } } }, manual, h('button', { class: 'btn primary', type: 'submit' }, 'إضافة'))));
+        h('form', { class: 'row gap grow', onSubmit: (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (v) { manual.value = ''; handle(v, true); } } }, manual, h('button', { class: 'btn primary', type: 'submit' }, 'إضافة'))));
     document.body.append(ov);
     document.body.classList.add('no-scroll');
 
@@ -84,8 +85,9 @@ export function openScanner({ title = 'سكان الباركود', continuous = 
       catch { torchOn = false; toast('الفلاش غير مدعوم على هذا الجهاز', 'err'); }
     });
 
+    const releaseHid = pushScanHandler((code) => handle(toLatinTracking(code), true)); // Bluetooth/USB scanner works while the camera is open
     async function finish() {
-      if (closed) return; closed = true;
+      if (closed) return; closed = true; releaseHid();
       try { if (qr && running) await qr.stop(); qr?.clear(); } catch { /* already stopped */ }
       try { await wake?.release(); } catch { /* ignore */ }
       ov.remove(); document.body.classList.remove('no-scroll'); resolve();
