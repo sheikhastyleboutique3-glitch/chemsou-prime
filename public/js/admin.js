@@ -1,0 +1,302 @@
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download } from './util.js';
+import { get, post, patch, put, NetError } from './api.js';
+import { openScanner } from './scanner.js';
+import { timeline } from './dist.js';
+
+const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
+const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
+const mono = (t) => h('span', { class: 'mono' }, t);
+const table = (head, rows, cls = '') => h('div', { class: 'tbl-wrap' }, h('table', { class: `tbl ${cls}` }, h('thead', null, h('tr', null, head.map((x) => h('th', null, x)))), h('tbody', null, rows)));
+
+// ============ HOME ============
+export async function homeView(root) {
+  const holder = h('div'); root.append(holder);
+  async function load() {
+    const d = await get('/api/admin/dashboard');
+    clear(holder).append(
+      h('div', { class: 'stats' },
+        stat('إجمالي الطرود', d.total, 'hl'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
+        stat('تم التوصيل', d.delivered, 'good', '#/list/DELIVERED'), stat('تم الإلغاء', d.cancelled, 'warn', '#/list/CANCELLED'),
+        stat('مرتجعات بانتظار الاستلام', d.returnPending, 'bad', '#/list/RETURN_PENDING'), stat('المرتجعات المستلمة', d.returned, 'good', '#/list/RETURNED_TO_WAREHOUSE'),
+        stat('طرود غير محسومة', d.unaccounted, d.unaccounted ? 'bad' : '', '#/list/UNACCOUNTED')),
+      h('p', { class: 'muted' }, `المخزون الفعلي بالمستودع: ${d.physicalWarehouse} · العهدة الفعلية عند الموزعين: ${d.withDistributors} · المجموع يطابق: ${d.total}`),
+      h('div', { class: 'quick' }, [['👥', 'إدارة الموزعين', '#/distributors'], ['📦', 'توزيع الطرود', '#/assign'], ['📥', 'RECEIVER – استلام المرتجعات', '#/receiver'], ['🔎', 'البحث عن Tracking', '#/search'], ['📊', 'التقارير اليومية', '#/reports'], ['🧾', 'سجل العمليات', '#/log']]
+        .map(([i, t, href]) => h('a', { class: 'quick-item', href }, h('span', { class: 'qi' }, i), t))),
+      h('h3', null, 'الموزعون'),
+      table(['الموزع', 'في العهدة', 'غير محسوم', 'الحالة'], d.perDistributor.map((x) => h('tr', { class: 'click', onClick: () => { location.hash = `#/distributor/${x.id}`; } }, h('td', null, x.name), h('td', null, x.custody), h('td', null, x.unaccounted), h('td', null, x.active ? 'مفعّل' : 'موقوف')))));
+  }
+  await load();
+  return { refresh: load };
+}
+
+export async function listView(root, status) {
+  const { parcels } = await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=1000`);
+  root.append(h('div', { class: 'row between' }, h('h2', null, STATUS[status]?.[0] || status), h('span', { class: 'badge' }, parcels.length)),
+    parcels.length ? table(['Tracking', 'المسؤول', 'آخر تحديث'], parcels.map((p) => h('tr', { class: 'click', onClick: () => { location.hash = `#/search/${encodeURIComponent(p.tracking)}`; } }, h('td', null, mono(p.tracking)), h('td', null, p.distributor || '—'), h('td', null, fmt(p.updatedAt))))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+}
+
+// ============ DISTRIBUTORS ============
+export async function distributorsView(root) {
+  const holder = h('div'); root.append(holder);
+  async function load() {
+    const { distributors } = await get('/api/admin/distributors');
+    const name = h('input', { class: 'input', placeholder: 'اسم الموزع (عربي)', required: '' });
+    const user = h('input', { class: 'input mono', placeholder: 'اسم المستخدم (لاتيني)', dir: 'ltr', required: '', pattern: '[A-Za-z0-9._-]{3,32}', autocapitalize: 'off' });
+    clear(holder).append(
+      h('h2', null, 'إدارة الموزعين'),
+      h('div', { class: 'list' }, distributors.map((d) => h('a', { class: 'list-item', href: `#/distributor/${d.id}` }, h('strong', null, d.name), h('span', { class: 'muted' }, `@${d.username}`), h('span', { class: 'badge' }, `${d.custody} في العهدة`), h('span', { class: `badge ${d.active ? 'st-delivered' : 'st-unacc'}` }, d.active ? 'مفعّل' : 'موقوف')))),
+      h('h3', null, 'إضافة موزع'),
+      h('form', { class: 'card', onSubmit: async (e) => {
+        e.preventDefault();
+        try { const r = await post('/api/admin/distributors', { name: name.value, username: user.value }); await showPassword(r.name, r.username, r.initialPassword); load(); } catch (er) { toast(errMsg(er), 'err'); }
+      } }, name, user, h('button', { class: 'btn primary' }, 'إنشاء الحساب')),
+      h('div', { class: 'notice' }, 'المستودع هو موقع مخزون وليس حساب موزع.'));
+  }
+  await load();
+  return { refresh: load };
+}
+async function showPassword(name, username, pw) {
+  await modal('بيانات الدخول (تُعرض مرة واحدة)', h('div', null, h('p', null, `الموزع: ${name}`), h('p', null, 'اسم المستخدم: ', mono(username)), h('p', null, 'كلمة المرور المؤقتة: ', h('strong', { class: 'mono pw' }, pw)), h('p', { class: 'muted' }, 'سيُطلب منه تغييرها عند أول دخول.')), [{ label: 'تم تسجيلها', value: 'ok', cls: 'primary' }]);
+}
+
+export async function distributorView(root, id) {
+  const holder = h('div'); root.append(holder);
+  async function load() {
+    const [{ distributors }, { parcels }, { events }] = await Promise.all([get('/api/admin/distributors'), get(`/api/admin/distributors/${id}/parcels?status=OUTSTANDING`), get(`/api/admin/distributors/${id}/activity?limit=100`)]);
+    const d = distributors.find((x) => x.id === +id); if (!d) { holder.append(h('p', null, 'غير موجود')); return; }
+    const checks = new Map();
+    clear(holder).append(
+      h('div', { class: 'row between' }, h('h2', null, d.name), h('span', { class: `badge ${d.active ? 'st-delivered' : 'st-unacc'}` }, d.active ? 'مفعّل' : 'موقوف')),
+      h('div', { class: 'row gap wrap' },
+        h('button', { class: 'btn', onClick: async () => { const v = await promptText('تعديل الاسم', d.name); if (v) { try { await patch(`/api/admin/distributors/${id}`, { name: v }); load(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'تعديل الاسم'),
+        h('button', { class: 'btn', onClick: async () => { if (await confirmBox(d.active ? 'إيقاف الحساب' : 'تفعيل الحساب', d.active ? 'سيتم إنهاء جلساته فوراً ولن يستطيع الدخول.' : 'سيستطيع الدخول مجدداً.')) { await patch(`/api/admin/distributors/${id}`, { active: !d.active }); load(); } } }, d.active ? 'إيقاف' : 'تفعيل'),
+        h('button', { class: 'btn', onClick: async () => { if (await confirmBox('إعادة تعيين كلمة المرور', 'سيتم إنشاء كلمة مرور مؤقتة جديدة وإنهاء جلساته.')) { const r = await post(`/api/admin/distributors/${id}/reset-password`); await showPassword(d.name, d.username, r.newPassword); } } }, 'إعادة تعيين كلمة المرور')),
+      h('h3', null, `الطرود في العهدة (${parcels.length})`),
+      parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);
+        return h('label', { class: 'list-item' }, cb, h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), statusBadge(p.status)); })) : h('p', { class: 'muted' }, 'لا توجد طرود في العهدة'),
+      parcels.length ? h('button', { class: 'btn bad', onClick: async () => {
+        const sel = [...checks].filter(([, c]) => c.checked).map(([t]) => t); if (!sel.length) return toast('حدد طروداً أولاً', 'warn');
+        const note = await askNote(`تحديد ${sel.length} طرد كغير محسوم`); if (note === undefined) return;
+        try { const r = await post('/api/admin/unaccounted', { trackingNumbers: sel, note }); toast(`تم تحديد ${r.marked} طرد`, 'ok'); load(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تحديد المحدد كغير محسوم') : null,
+      h('h3', null, 'نشاط الموزع'), eventTable(events));
+  }
+  await load();
+  return { refresh: load };
+}
+async function promptText(title, value = '') {
+  const i = h('input', { class: 'input', value, dir: 'auto' });
+  return (await modal(title, i, [{ label: 'حفظ', value: 'ok', cls: 'primary' }, { label: 'إلغاء', value: null }])) === 'ok' ? i.value.trim() : null;
+}
+function eventTable(events) {
+  if (!events.length) return h('p', { class: 'muted center' }, 'لا توجد عمليات');
+  return table(['الوقت', 'Tracking', 'العملية', 'بواسطة', 'ملاحظة'], events.map((e) => h('tr', null, h('td', null, fmt(e.at, true)), h('td', null, h('a', { href: `#/search/${encodeURIComponent(e.tracking)}` }, mono(e.tracking))), h('td', null, EVENT_AR[e.type] || e.type), h('td', null, e.by), h('td', { dir: 'auto' }, e.note || ''))));
+}
+
+// ============ ASSIGN (توزيع الطرود) ============
+export async function assignView(root) {
+  const { distributors } = await get('/api/admin/distributors');
+  const active = distributors.filter((d) => d.active);
+  let selected = +sessionStorage.getItem('cp_assign_dist') || null;
+  if (!active.some((d) => d.id === selected)) selected = null;
+  const S = { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] };
+  const counters = []; const logBox = h('div', { class: 'list' }); const chipBox = h('div', { class: 'chips' });
+  const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
+  const distName = () => active.find((d) => d.id === selected)?.name || '—';
+  const paintCounters = () => counters.forEach((el) => { clear(el).append(h('div', null, 'الموزع: ', h('strong', null, distName())), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُسند', S.assigned, 'good'), stat('مكرر', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))); });
+  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? (r.newlyRegistered ? 'أُسند (سُجّل جديداً)' : 'أُسند') : r.result)),
+    r.result === 'ASSIGNED' ? h('button', { class: 'btn small', onClick: async () => { try { await post('/api/admin/unassign', { tracking: r.tracking }); r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; paintCounters(); paintLog(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تراجع') : null)));
+  const paintChips = () => clear(chipBox).append(...active.map((d) => h('button', { class: `chip ${d.id === selected ? 'on' : ''}`, onClick: () => { selected = d.id; sessionStorage.setItem('cp_assign_dist', d.id); paintChips(); paintCounters(); } }, d.name)));
+  const needDist = () => { if (!selected) { toast('اختر الموزع أولاً', 'warn'); return false; } return true; };
+
+  async function assignOne(code) {
+    S.scanned++;
+    try {
+      const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: [code] });
+      const it = r.results[0]; S.log.unshift(it);
+      let kind = 'err', msg = it.message || '';
+      if (it.result === 'ASSIGNED') { S.assigned++; kind = 'ok'; msg = `أُسند إلى ${distName()}`; } else if (it.result === 'DUPLICATE') { S.duplicates++; kind = 'dup'; msg = it.message || 'مكرر'; } else S.errors++;
+      paintCounters(); paintLog(); return { kind, message: msg };
+    } catch (e) { S.errors++; S.log.unshift({ tracking: code, result: 'ERROR', message: errMsg(e) }); paintCounters(); paintLog(); return { kind: 'err', message: errMsg(e) }; }
+  }
+
+  const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
+  const paste = h('textarea', { class: 'input mono', rows: '5', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (كل رقم في سطر أو مفصولة بمسافة/فاصلة)' });
+  const preview = h('div');
+  const parsePaste = () => paste.value.split(/[\s,;]+/).filter(Boolean);
+
+  root.append(h('h2', null, 'توزيع الطرود'), h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
+    h('button', { class: 'btn big primary', onClick: async () => { if (!needDist()) return; await openScanner({ title: `إسناد إلى ${distName()}`, continuous: true, extra: mkCounters(), onCode: assignOne }); paintCounters(); toast(`انتهت الجلسة: أُسند ${S.assigned} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!needDist() || !manual.value.trim()) return; const r = await assignOne(manual.value.trim()); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
+    h('h3', null, 'لصق قائمة'), paste,
+    h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn', onClick: async () => { if (!needDist()) return; const list = parsePaste(); if (!list.length) return;
+        try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة'),
+      h('button', { class: 'btn', onClick: async () => { const list = parsePaste(); if (!list.length) return; try { const r = await post('/api/admin/parcels/register', { trackingNumbers: list }); toast(`سُجّل ${r.registered} طرد في المستودع، مكرر ${r.duplicates}، غير صالح ${r.invalid}`, 'ok', 5000); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تسجيل في المستودع فقط')),
+    preview, h('h3', null, 'سجل الجلسة'), logBox,
+    h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'));
+
+  function showPreview(r, list) {
+    const bad = r.results.filter((x) => x.result !== 'WILL_ASSIGN');
+    clear(preview).append(h('div', { class: 'card' }, h('strong', null, `سيتم إسناد ${r.assigned} من ${list.length} إلى ${r.distributorName}`), h('div', { class: 'muted' }, `مكرر: ${r.duplicates} · أخطاء: ${r.errors}`),
+      bad.length ? h('div', { class: 'list' }, bad.map((x) => h('div', { class: 'list-item' }, mono(x.tracking), h('span', { class: 'muted' }, x.message || x.result)))) : null,
+      h('button', { class: 'btn primary', disabled: r.assigned === 0, onClick: async () => { try { const f = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list }); S.scanned += f.scanned; S.assigned += f.assigned; S.duplicates += f.duplicates; S.errors += f.errors; S.log.unshift(...f.results.reverse()); paintCounters(); paintLog(); clear(preview); paste.value = ''; toast(`أُسند ${f.assigned} طرد إلى ${f.distributorName}`, 'ok'); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تأكيد الإسناد')));
+  }
+  paintChips(); paintCounters(); paintLog();
+}
+
+// ============ RECEIVER ============
+const RKEY = 'cp_receiver_session';
+export async function receiverView(root) {
+  const { distributors } = await get('/api/admin/distributors');
+  let expected = ''; let items = []; try { items = JSON.parse(localStorage.getItem(RKEY) || '[]'); } catch { items = []; }
+  const save = () => localStorage.setItem(RKEY, JSON.stringify(items));
+  const counters = []; const listBox = h('div', { class: 'list' });
+  const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
+  const paint = () => {
+    const by = {}; items.forEach((i) => { by[i.distributorName || '—'] = (by[i.distributorName || '—'] || 0) + 1; });
+    const review = items.filter((i) => i.requiresConfirm && !i.confirmed).length;
+    counters.forEach((el) => clear(el).append(h('strong', null, 'RECEIVER SESSION'), h('div', { class: 'grid4' }, stat('جاهز للاستلام', items.length, 'good'), stat('بحاجة مراجعة', review, review ? 'bad' : '')),
+      h('div', { class: 'muted' }, Object.entries(by).map(([n, c]) => `${n}: ${c}`).join(' · ') || 'لا توجد طرود بعد')));
+    clear(listBox).append(...items.map((it) => h('div', { class: `list-item col ${it.requiresConfirm && !it.confirmed ? 'review' : ''}` },
+      h('div', { class: 'row between' }, mono(it.tracking), h('span', null, it.distributorName || '—'), statusBadge(it.previousStatus), h('button', { class: 'btn small', onClick: () => { items = items.filter((x) => x.tracking !== it.tracking); save(); paint(); } }, '✕')),
+      it.warnings.map((w) => h('div', { class: 'warn-line' }, '⚠️ ', w)),
+      it.requiresConfirm ? h('label', { class: 'row gap' }, h('input', { type: 'checkbox', checked: it.confirmed, onChange: (e) => { it.confirmed = e.target.checked; save(); paint(); } }), 'راجعت الطرد وأؤكد استلامه') : null,
+      h('input', { class: 'input small', placeholder: 'ملاحظة داخلية (اختياري)', value: it.note || '', dir: 'auto', maxlength: '300', onChange: (e) => { it.note = e.target.value; save(); } }))));
+    commitBtn.disabled = items.length === 0;
+  };
+  async function onCode(code) {
+    if (items.some((i) => i.tracking === code)) return { kind: 'dup', message: 'ممسوح مسبقاً في هذه الجلسة' };
+    try {
+      const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined });
+      if (!r.ok) return { kind: 'err', message: r.message };
+      if (items.some((i) => i.tracking === r.tracking)) return { kind: 'dup', message: 'ممسوح مسبقاً في هذه الجلسة' };
+      items.unshift({ tracking: r.tracking, distributorName: r.distributorName, previousStatus: r.previousStatus, warnings: r.warnings, requiresConfirm: r.requiresConfirm, confirmed: false, expectedDistributorId: expected ? +expected : null, note: '' });
+      save(); paint();
+      return r.requiresConfirm ? { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')}` } : { kind: 'ok', message: `${r.distributorName} · ${r.previousStatusAr}${r.warnings.length ? '\n⚠️ ' + r.warnings[0] : ''}` };
+    } catch (e) { return { kind: 'err', message: errMsg(e) }; }
+  }
+  const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
+  const commitBtn = h('button', { class: 'btn big good', onClick: async () => {
+    const pendingReview = items.filter((i) => i.requiresConfirm && !i.confirmed).length;
+    if (pendingReview && !(await confirmBox('طرود لم تُراجع', `${pendingReview} طرد يحتاج مراجعة ولن يُستلم ما لم تؤكده. المتابعة باستلام الباقي؟`))) return;
+    if (!(await confirmBox('تأكيد الجلسة', `سيتم تأكيد الاستلام الفعلي في المستودع. لا يمكن التراجع.`))) return;
+    try {
+      const r = await post('/api/admin/receive/commit', { items: items.map((i) => ({ tracking: i.tracking, confirmed: i.confirmed, note: i.note, expectedDistributorId: i.expectedDistributorId })) });
+      const failed = new Set(r.results.filter((x) => x.result !== 'RECEIVED').map((x) => x.tracking));
+      items = items.filter((i) => failed.has(i.tracking)); save(); paint();
+      await modal('نتيجة الجلسة', h('div', null, h('p', null, h('strong', null, `تم استلام ${r.received} طرد`), ` (رقم الدفعة ${r.batchId})`), h('ul', null, Object.entries(r.byDistributor).map(([n, c]) => h('li', null, `${n}: ${c}`))),
+        r.rejected ? h('div', { class: 'notice bad' }, `${r.rejected} طرد لم يُستلم:`, r.results.filter((x) => x.result !== 'RECEIVED').map((x) => h('div', null, mono(x.tracking), ' — ', x.message || x.result))) : null), [{ label: 'حسناً', value: 'ok', cls: 'primary' }]);
+    } catch (e) { toast(errMsg(e), 'err'); }
+  } }, '✔ تأكيد الجلسة واستلام الطرود');
+  root.append(h('h2', null, 'RECEIVER – استلام المرتجعات'),
+    h('label', null, 'الموزع المتوقع (اختياري، لتنبيهك إذا كان الطرد لموزع آخر)'),
+    h('select', { class: 'input', onChange: (e) => { expected = e.target.value; } }, h('option', { value: '' }, 'أي موزع'), distributors.map((d) => h('option', { value: d.id }, d.name))),
+    mkCounters(),
+    h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'RECEIVER', continuous: true, extra: mkCounters(), onCode }); paint(); } }, '📷 مسح متواصل بالكاميرا'),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = manual.value.trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
+    h('div', { class: 'notice' }, 'لا يتغير المخزون إلا بعد الضغط على «تأكيد الجلسة». القائمة محفوظة على هذا الجهاز حتى تؤكدها.'),
+    listBox, commitBtn);
+  paint();
+}
+
+// ============ SEARCH ============
+export async function searchView(root, tn) {
+  const out = h('div'); const sug = h('div');
+  const input = h('input', { class: 'input mono', placeholder: 'أدخل أو امسح رقم التتبع', dir: 'ltr', autocomplete: 'off', value: tn || '' });
+  const show = async (t) => {
+    clear(sug);
+    try { const d = await get(`/api/admin/parcels/${encodeURIComponent(t)}`); clear(out).append(parcelCard(d, () => show(t))); }
+    catch (e) { clear(out).append(h('div', { class: 'notice bad' }, e.code === 'UNKNOWN_TRACKING' ? 'رقم تتبع غير معروف' : errMsg(e))); }
+  };
+  const suggest = debounce(async () => { const q = input.value.trim(); clear(sug); if (q.length < 3) return; try { const { results } = await get(`/api/admin/search?q=${encodeURIComponent(q)}`); sug.append(h('div', { class: 'list' }, results.map((r) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(r.tracking)}` }, mono(r.tracking), r.distributor || '', statusBadge(r.status))))); } catch { /* ignore */ } }, 300);
+  input.addEventListener('input', suggest);
+  root.append(h('h2', null, 'البحث عن Tracking'),
+    h('form', { class: 'row gap', onSubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v) location.hash = `#/search/${encodeURIComponent(v)}`; } }, input, h('button', { class: 'btn primary' }, 'بحث'),
+      h('button', { class: 'btn', type: 'button', onClick: () => openScanner({ title: 'بحث', continuous: false, onCode: async (c) => { location.hash = `#/search/${encodeURIComponent(c)}`; return { kind: 'ok', message: 'تم' }; } }) }, '📷')),
+    sug, out);
+  if (tn) await show(tn);
+}
+function parcelCard(d, reload) {
+  const row = (l, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, l), h('span', null, v ?? '—'));
+  const act = async (fn) => { try { await fn(); reload(); } catch (e) { toast(errMsg(e), 'err'); } };
+  return h('div', null, h('div', { class: 'card' }, h('div', { class: 'mono big-tn' }, d.tracking), statusBadge(d.status),
+    row('المسؤول الحالي', d.responsible), row('آخر موزع', d.lastDistributor), row('الموقع الحالي', { WAREHOUSE: 'المستودع', DISTRIBUTOR: 'عهدة الموزع', CUSTOMER: 'سُلّم للزبون', UNKNOWN: 'غير معروف' }[d.custody]),
+    row('تاريخ التسجيل', fmt(d.registeredAt)), row('تاريخ الإسناد', fmt(d.assignedAt)), row('تاريخ التوصيل', fmt(d.deliveredAt)), row('تاريخ الإلغاء', fmt(d.cancelledAt)), row('تاريخ إعلان المرتجع', fmt(d.returnDeclaredAt)), row('تاريخ الاستلام الفعلي', fmt(d.receivedAt))),
+    h('div', { class: 'row gap wrap' },
+      d.status === 'ASSIGNED' ? h('button', { class: 'btn', onClick: async () => { if (await confirmBox('تراجع عن الإسناد', 'سيعود الطرد إلى المستودع.')) act(() => post('/api/admin/unassign', { tracking: d.tracking })); } }, 'تراجع عن الإسناد') : null,
+      ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'].includes(d.status) ? h('button', { class: 'btn bad', onClick: async () => { const n = await askNote('تحديد كغير محسوم'); if (n !== undefined) act(() => post('/api/admin/unaccounted', { trackingNumbers: [d.tracking], note: n })); } }, 'تحديد كغير محسوم') : null,
+      d.status === 'UNACCOUNTED' ? [h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد مع الموزع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'ASSIGNED', note: n })); } }, 'إعادته لعهدة الموزع'),
+        h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد في المستودع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'WAREHOUSE', note: n })); } }, 'إعادته للمستودع')] : null),
+    h('h3', null, 'السجل الزمني الكامل'), timeline(d.events.map((e) => ({ ...e, by: `${e.by}${e.distributor ? ' · ' + e.distributor : ''}` }))),
+    d.receipts.length ? [h('h3', null, 'إيصالات الاستلام'), ...d.receipts.map((r) => h('div', { class: 'card' }, row('استلمه', r.receivedBy), row('الوقت', fmt(r.receivedAt, true)), row('الموزع السابق', r.previousDistributor), row('الحالة السابقة', STATUS[r.previousStatus]?.[0]), row('الدفعة', mono(r.batchId)), row('ملاحظة', r.note)))] : null);
+}
+
+// ============ REPORTS ============
+export async function reportsView(root) {
+  const holder = h('div'); root.append(holder);
+  let date = sessionStorage.getItem('cp_report_date') || null; let tab = 'delivered';
+  const { today, closings } = await get('/api/admin/reports'); date = date || today;
+  async function load() {
+    const r = await get(`/api/admin/reports/${date}`);
+    const t = r.totals;
+    const names = { delivered: 'تم التوصيل', cancelled: 'ملغاة', returnPending: 'مرتجع بانتظار الاستلام', returned: 'مرتجع مستلم', outstanding: 'متبقية في العهدة', unaccounted: 'غير محسومة' };
+    const dateIn = h('input', { type: 'date', class: 'input', value: date, onChange: (e) => { if (e.target.value) { date = e.target.value; sessionStorage.setItem('cp_report_date', date); load(); } } });
+    clear(holder).append(
+      h('h2', null, 'التقرير اليومي – DAILY CLOSING'),
+      h('div', { class: 'row gap wrap' }, dateIn, h('span', { class: `badge ${r.closed ? 'st-delivered' : 'st-assigned'}` }, r.closed ? `مُغلق ${fmt(r.closedAt)}` : 'مفتوح'), h('span', { class: `badge ${r.reconciled ? 'st-delivered' : 'st-unacc'}` }, r.reconciled ? 'الأرقام متطابقة ✓' : 'الأرقام غير متطابقة ✗'), h('span', { class: 'muted' }, r.timezone)),
+      table(['الموزع', 'مسند اليوم', 'مرحّل', 'الإجمالي', 'تم التوصيل', 'ملغى', 'مرتجع بانتظار الاستلام', 'مرتجع مستلم', 'لم يُحدَّث', 'العهدة المتبقية', 'غير محسوم'],
+        [...r.rows, { name: 'المجموع', ...t }].map((x, i, a) => h('tr', { class: i === a.length - 1 ? 'total' : '' }, [x.name, x.assignedToday, x.carriedIn, x.scope, x.delivered, x.cancelled, x.returnPending, x.returned, x.notUpdated, x.outstanding, x.unaccounted].map((v) => h('td', null, v)))), 'report'),
+      h('p', { class: 'muted' }, 'العهدة المتبقية = لم يُحدَّث + ملغى + مرتجع بانتظار الاستلام. الإجمالي = توصيل + مرتجع مستلم + عهدة متبقية + غير محسوم. الطرود المنتهية قبل هذا اليوم لا تُحتسب.'),
+      h('div', { class: 'card' }, h('strong', null, `كل الطرود حتى نهاية اليوم: ${r.global.total}`), h('div', { class: 'muted' }, Object.entries(r.global.byStatus).map(([s, c]) => `${STATUS[s]?.[0] || s}: ${c}`).join(' · '))),
+      h('div', { class: 'chips noprint' }, Object.entries(names).map(([k, n]) => h('button', { class: `chip ${tab === k ? 'on' : ''}`, onClick: () => { tab = k; load(); } }, `${n} (${r.lists[k].length})`))),
+      r.lists[tab].length ? table(['Tracking', 'الموزع', 'الوقت', 'ملاحظة'], r.lists[tab].map((x) => h('tr', null, h('td', null, h('a', { href: `#/search/${encodeURIComponent(x.tracking)}` }, mono(x.tracking))), h('td', null, x.distributor), h('td', null, fmt(x.at)), h('td', { dir: 'auto' }, x.note || '')))) : h('p', { class: 'muted center' }, 'لا توجد طرود'),
+      h('div', { class: 'row gap wrap noprint' },
+        r.closed ? null : h('button', { class: 'btn primary', onClick: async () => { if (await confirmBox('إغلاق اليوم', `سيتم حفظ لقطة نهائية لتقرير ${date}. لا يتم تعديل أي سجل عمليات.`, 'إغلاق')) { try { await post(`/api/admin/reports/${date}/close`); toast('تم إغلاق اليوم', 'ok'); location.reload(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'إغلاق اليوم'),
+        h('button', { class: 'btn', onClick: async () => { const res = await fetch(`/api/admin/reports/${date}/csv`, { credentials: 'same-origin' }); download(`daily-closing-${date}.csv`, await res.text()); } }, '⬇ CSV'),
+        h('button', { class: 'btn', onClick: () => window.print() }, '🖨 PDF / طباعة')),
+      h('h3', { class: 'noprint' }, 'الأيام المُغلقة'), h('div', { class: 'chips noprint' }, closings.length ? closings.map((c) => h('button', { class: `chip ${c.date === date ? 'on' : ''}`, onClick: () => { date = c.date; sessionStorage.setItem('cp_report_date', date); load(); } }, c.date)) : h('span', { class: 'muted' }, 'لا يوجد')));
+  }
+  await load();
+  return { refresh: load };
+}
+
+// ============ LOG ============
+export async function logView(root) {
+  const f = { type: '', distributorId: '', date: '', q: '' };
+  const { distributors } = await get('/api/admin/distributors');
+  const out = h('div');
+  async function load() {
+    const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)); qs.set('limit', '200');
+    const { events } = await get(`/api/admin/events?${qs}`);
+    clear(out).append(eventTable(events));
+  }
+  const sel = (key, opts, ph) => h('select', { class: 'input', onChange: (e) => { f[key] = e.target.value; load(); } }, h('option', { value: '' }, ph), opts.map(([v, l]) => h('option', { value: v }, l)));
+  root.append(h('h2', null, 'سجل العمليات'), h('div', { class: 'row gap wrap' },
+    sel('distributorId', distributors.map((d) => [d.id, d.name]), 'كل الموزعين'), sel('type', Object.entries(EVENT_AR), 'كل العمليات'),
+    h('input', { type: 'date', class: 'input', onChange: (e) => { f.date = e.target.value; load(); } }),
+    h('input', { class: 'input mono', placeholder: 'Tracking', dir: 'ltr', onInput: debounce((e) => { f.q = e.target.value.trim(); load(); }, 300) })), out);
+  await load();
+  return { refresh: load };
+}
+
+// ============ SETTINGS ============
+export async function settingsView(root) {
+  const { timezone } = await get('/api/admin/settings');
+  const zones = ['Africa/Algiers', 'Africa/Casablanca', 'Africa/Tunis', 'Africa/Cairo', 'Asia/Riyadh', 'Asia/Dubai', 'Asia/Baghdad', 'Europe/Paris', 'UTC'];
+  if (!zones.includes(timezone)) zones.unshift(timezone);
+  const custom = h('input', { class: 'input mono', dir: 'ltr', placeholder: 'مثال: Africa/Tripoli', value: '' });
+  const audit = h('div');
+  const saveTz = async (v) => { try { await put('/api/admin/settings', { timezone: v }); state.timezone = v; toast('تم حفظ المنطقة الزمنية', 'ok'); } catch (e) { toast(errMsg(e), 'err'); } };
+  root.append(h('h2', null, 'الإعدادات'), h('h3', null, 'المنطقة الزمنية'),
+    h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
+    h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
+    h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
+    passwordForm(), h('h3', null, 'سجل التدقيق'),
+    h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
+}
+export function passwordForm() {
+  const o = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الحالية', autocomplete: 'current-password', required: '' });
+  const n = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الجديدة (8 أحرف على الأقل)', autocomplete: 'new-password', minlength: '8', required: '' });
+  return h('form', { class: 'card', onSubmit: async (e) => { e.preventDefault(); try { await post('/api/auth/change-password', { oldPassword: o.value, newPassword: n.value }); toast('تم تغيير كلمة المرور', 'ok'); o.value = n.value = ''; state.user.mustChangePassword = false; document.dispatchEvent(new Event('cp-pw-changed')); } catch (er) { toast(errMsg(er), 'err'); } } },
+    h('h3', null, 'تغيير كلمة المرور'), o, n, h('button', { class: 'btn primary' }, 'حفظ'));
+}

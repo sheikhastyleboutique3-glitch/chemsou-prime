@@ -1,0 +1,12 @@
+// App-shell cache so the PWA opens offline. API calls are never cached (data must come from the server).
+const V = 'cp-v1';
+const SHELL = ['/', '/style.css', '/vendor/html5-qrcode.min.js', '/js/app.js', '/js/api.js', '/js/util.js', '/js/scanner.js', '/js/dist.js', '/js/admin.js', '/icons/icon.svg', '/manifest.webmanifest'];
+self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('fetch', (e) => {
+  const u = new URL(e.request.url);
+  if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
+  // network-first so deployments propagate; fall back to cache when offline
+  e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const c = r.clone(); caches.open(V).then((ch) => ch.put(e.request, c)); } return r; })
+    .catch(() => caches.match(e.request).then((m) => m || caches.match('/'))));
+});

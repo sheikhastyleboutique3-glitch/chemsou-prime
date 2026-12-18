@@ -1,0 +1,6 @@
+node_modules
+data
+data-demo
+*.db*
+.e2e
+test/e2e/out
