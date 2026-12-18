@@ -5,11 +5,11 @@ const { makeWorld, trackingNumbers } = require('./helpers');
 const { createApp } = require('../server/http');
 
 async function boot() {
-  const w = makeWorld();
+  const w = await makeWorld();
   const all = trackingNumbers(60);
-  w.core.registerParcels(w.admin, all);
-  w.core.assign(w.admin, w.dist.hisham.id, all.slice(0, 10));
-  w.core.assign(w.admin, w.dist.shamsou.id, all.slice(10, 20));
+  await w.core.registerParcels(w.admin, all);
+  await w.core.assign(w.admin, w.dist.hisham.id, all.slice(0, 10));
+  await w.core.assign(w.admin, w.dist.shamsou.id, all.slice(10, 20));
   const server = createApp(w.core).listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -27,7 +27,7 @@ async function boot() {
 }
 
 test('HTTP: authentication and role isolation', async () => {
-  const s = await boot();
+  const s = await await boot();
   try {
     const anon = s.client();
     assert.equal((await anon.call('GET', '/api/admin/dashboard')).status, 401);
@@ -55,7 +55,7 @@ test('HTTP: authentication and role isolation', async () => {
     assert.ok(!foreign.text.includes('شمسو'), 'must not leak the other distributor name');
     const act = await h.call('POST', `/api/my/parcels/${s.all[10]}/action`, { action: 'DELIVERED' });
     assert.equal(act.status, 403);
-    assert.equal(s.core.parcelDetail(s.all[10]).status, 'ASSIGNED');
+    assert.equal((await s.core.parcelDetail(s.all[10])).status, 'ASSIGNED');
     // distributor id in body/query is ignored
     const sum = await h.call('GET', '/api/my/summary?distributorId=' + s.dist.shamsou.id);
     assert.equal(sum.json.assigned, 10);
@@ -83,7 +83,7 @@ test('HTTP: authentication and role isolation', async () => {
 });
 
 test('HTTP: CSRF content-type guard, forged cookie, lockout, headers', async () => {
-  const s = await boot();
+  const s = await await boot();
   try {
     const c = s.client();
     const r = await fetch(s.base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{"username":"admin","password":"Admin-Pass-123"}' });
@@ -100,7 +100,7 @@ test('HTTP: CSRF content-type guard, forged cookie, lockout, headers', async () 
 });
 
 test('HTTP: admin assign/receive/report/CSV end to end', async () => {
-  const s = await boot();
+  const s = await await boot();
   try {
     const a = s.client(); await a.login('admin', 'Admin-Pass-123');
     const r = await a.call('POST', '/api/admin/assign', { distributorId: s.dist.ayoub.id, trackingNumbers: s.all.slice(20, 25) });
@@ -122,7 +122,7 @@ test('HTTP: admin assign/receive/report/CSV end to end', async () => {
 });
 
 test('HTTP: SSE stream delivers scoped realtime events', async () => {
-  const s = await boot();
+  const s = await await boot();
   try {
     const a = s.client(); await a.login('admin', 'Admin-Pass-123');
     const sh = s.client(); await sh.login('shamsou', 'shamsou-pass-1234');

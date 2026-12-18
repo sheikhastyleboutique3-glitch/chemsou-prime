@@ -9,18 +9,21 @@ const { trackingNumbers } = require('../test/helpers');
 
 const dir = process.env.DATA_DIR || path.join(__dirname, '..', 'data-demo');
 fs.mkdirSync(dir, { recursive: true });
-const file = path.join(dir, 'chemsou.db');
+const file = path.join(dir, 'pg');
 if (fs.existsSync(file)) { console.error(`Refusing to overwrite ${file}`); process.exit(1); }
-const core = createCore(file);
-core.createAdmin('admin', 'Admin-Pass-123', 'المدير');
-const admin = core.userByToken(core.login('admin', 'Admin-Pass-123', 'demo').token);
+(async () => {
+const core = await createCore({ dataDir: file });
+await core.createAdmin('admin', 'Admin-Pass-123', 'المدير');
+const admin = await core.userByToken((await core.login('admin', 'Admin-Pass-123', 'demo')).token);
 const ids = {};
 for (const [name, user] of [['هشام', 'hisham'], ['شمسو', 'shamsou'], ['أيوب', 'ayoub'], ['عبد الإله', 'abdelilah']]) {
-  ids[user] = core.createDistributor(admin, { name, username: user, password: `${user}-pass-1234` }).id;
+  ids[user] = (await core.createDistributor(admin, { name, username: user, password: `${user}-pass-1234` })).id;
 }
-core.db.exec('UPDATE users SET must_change_password = 0');
+await core.db.query('UPDATE users SET must_change_password = FALSE');
 const all = trackingNumbers(200);
-core.registerParcels(admin, all);
-[['hisham', 0, 30], ['shamsou', 30, 70], ['ayoub', 70, 120], ['abdelilah', 120, 160]].forEach(([u, a, b]) => core.assign(admin, ids[u], all.slice(a, b), { autoRegister: false }));
-console.log(JSON.stringify(core.dashboard(), null, 1).slice(0, 300));
+await core.registerParcels(admin, all);
+for (const [u, a, b] of [['hisham', 0, 30], ['shamsou', 30, 70], ['ayoub', 70, 120], ['abdelilah', 120, 160]]) await core.assign(admin, ids[u], all.slice(a, b), { autoRegister: false });
+const dash = await core.dashboard(); delete dash.perDistributor; console.log(JSON.stringify(dash));
 console.log(`Demo DB at ${file}. Logins: admin / Admin-Pass-123, hisham / hisham-pass-1234 ...`);
+await core.close();
+})();

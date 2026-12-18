@@ -1,0 +1,15 @@
+{
+  "name": "chemsou-prime-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android APK wrapper for Chemsou Prime: opens the server URL in a WebView with camera permission",
+  "scripts": {
+    "configure": "node configure.js",
+    "patch-manifest": "node configure.js --patch-manifest"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/cli": "^7.4.0",
+    "@capacitor/core": "^7.4.0"
+  }
+}

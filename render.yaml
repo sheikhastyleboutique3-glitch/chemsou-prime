@@ -1,0 +1,24 @@
+# Render Blueprint: free web service that auto-deploys from the main branch.
+# The database lives in Neon (free Postgres). Paste its connection string as DATABASE_URL when Render asks.
+services:
+  - type: web
+    name: chemsou-prime
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TIMEZONE
+        value: Africa/Algiers
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: NODE_VERSION
+        value: "22"

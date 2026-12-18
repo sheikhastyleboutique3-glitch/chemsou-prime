@@ -3,8 +3,17 @@ const express = require('express');
 const path = require('node:path');
 const { AppError } = require('./core');
 
+// Express 4 does not forward rejected promises to the error handler; wrap every handler so async errors become HTTP errors.
+function asyncSafe(r) {
+  for (const m of ['get', 'post', 'put', 'patch', 'delete', 'use']) {
+    const orig = r[m].bind(r);
+    r[m] = (...args) => orig(...args.map((h) => (typeof h === 'function' && h.length < 4 ? (req, res, next) => { try { const x = h(req, res, next); if (x && typeof x.catch === 'function') x.catch(next); } catch (e) { next(e); } } : h)));
+  }
+  return r;
+}
+
 function createApp(core, { secureCookies = false } = {}) {
-  const app = express();
+  const app = asyncSafe(express());
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
@@ -26,31 +35,34 @@ function createApp(core, { secureCookies = false } = {}) {
   });
 
   const parseCookies = (h = '') => Object.fromEntries(h.split(';').map((c) => c.trim().split('=').map(decodeURIComponent)).filter((x) => x[0]));
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     req.token = parseCookies(req.headers.cookie).cp_session;
-    req.user = core.userByToken(req.token);
+    req.user = req.path.startsWith('/api/') ? await core.userByToken(req.token) : null;
     next();
   });
   const needUser = (req, res, next) => (req.user ? next() : next(new AppError('UNAUTHENTICATED', 'يرجى تسجيل الدخول', 401)));
   const needRole = (role) => (req, res, next) => {
     if (!req.user) return next(new AppError('UNAUTHENTICATED', 'يرجى تسجيل الدخول', 401));
-    if (req.user.role !== role) { core.audit(req.user.id, 'FORBIDDEN_ROUTE', { path: req.path, method: req.method }, req.ip); return next(new AppError('FORBIDDEN', 'غير مصرّح', 403)); }
+    if (req.user.role !== role) { core.audit(core.db, req.user.id, 'FORBIDDEN_ROUTE', { path: req.path, method: req.method }, req.ip).catch(() => {}); return next(new AppError('FORBIDDEN', 'غير مصرّح', 403)); }
     next();
   };
   const cookieOpts = { httpOnly: true, sameSite: 'strict', secure: secureCookies, path: '/', maxAge: 14 * 24 * 3600 * 1000 };
   const list = (v, max = 5000) => { if (!Array.isArray(v)) throw new AppError('BAD_INPUT', 'قائمة غير صالحة'); if (v.length > max) throw new AppError('BAD_INPUT', `الحد الأقصى ${max} عنصر`); return v; };
   const meInfo = (u) => ({ ...u, timezone: core.getTimezone() });
 
+  // ---- health (used by Render; no auth, no data) ----
+  app.get('/api/health', async (req, res) => { await core.db.query('SELECT 1'); res.json({ ok: true }); });
+
   // ---- auth ----
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const { username, password } = req.body || {};
-    const r = core.login(username, password, req.ip);
+    const r = await core.login(username, password, req.ip);
     res.cookie('cp_session', r.token, cookieOpts);
     res.json({ user: meInfo(r.user) });
   });
-  app.post('/api/auth/logout', (req, res) => { core.logout(req.token); res.clearCookie('cp_session', { path: '/' }); res.json({ ok: true }); });
-  app.get('/api/auth/me', needUser, (req, res) => res.json({ user: meInfo(req.user) }));
-  app.post('/api/auth/change-password', needUser, (req, res) => { core.changePassword(req.user, req.body?.oldPassword, req.body?.newPassword, req.ip); res.json({ ok: true }); });
+  app.post('/api/auth/logout', async (req, res) => { await core.logout(req.token); res.clearCookie('cp_session', { path: '/' }); res.json({ ok: true }); });
+  app.get('/api/auth/me', needUser, async (req, res) => res.json({ user: meInfo(req.user) }));
+  app.post('/api/auth/change-password', needUser, async (req, res) => { await core.changePassword(req.user, req.body?.oldPassword, req.body?.newPassword, req.ip); res.json({ ok: true }); });
 
   // ---- realtime (SSE) ----
   const clients = new Set();
@@ -62,7 +74,7 @@ function createApp(core, { secureCookies = false } = {}) {
       }
     }
   });
-  app.get('/api/stream', needUser, (req, res) => {
+  app.get('/api/stream', needUser, async (req, res) => {
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders(); res.write('retry: 3000\n\n');
     const c = { user: req.user, res };
@@ -72,51 +84,51 @@ function createApp(core, { secureCookies = false } = {}) {
   });
 
   // ---- distributor API (always scoped to the session's distributor; never takes a distributor id from the client) ----
-  const my = express.Router();
+  const my = asyncSafe(express.Router());
   my.use(needRole('DISTRIBUTOR'));
-  my.get('/summary', (req, res) => res.json(core.distributorSummary(req.user)));
-  my.get('/parcels', (req, res) => res.json({ parcels: core.distributorParcels(req.user, { status: req.query.status, q: req.query.q }) }));
-  my.get('/parcels/:tn', (req, res) => res.json(core.distributorLookup(req.user, req.params.tn, req.ip)));
-  my.post('/parcels/:tn/action', (req, res) => {
+  my.get('/summary', async (req, res) => res.json(await core.distributorSummary(req.user)));
+  my.get('/parcels', async (req, res) => res.json({ parcels: await core.distributorParcels(req.user, { status: req.query.status, q: req.query.q }) }));
+  my.get('/parcels/:tn', async (req, res) => res.json(await core.distributorLookup(req.user, req.params.tn, req.ip)));
+  my.post('/parcels/:tn/action', async (req, res) => {
     const { action, note, opKey, clientTime } = req.body || {};
-    res.json(core.distributorAction(req.user, req.params.tn, action, note, { opKey, clientTime }, req.ip));
+    res.json(await core.distributorAction(req.user, req.params.tn, action, note, { opKey, clientTime }, req.ip));
   });
-  my.get('/history', (req, res) => res.json({ events: core.distributorHistory(req.user, req.query.limit) }));
+  my.get('/history', async (req, res) => res.json({ events: await core.distributorHistory(req.user, req.query.limit) }));
   app.use('/api/my', my);
 
   // ---- admin API ----
-  const ad = express.Router();
+  const ad = asyncSafe(express.Router());
   ad.use(needRole('ADMIN'));
-  ad.get('/dashboard', (req, res) => res.json(core.dashboard()));
-  ad.get('/distributors', (req, res) => res.json({ distributors: core.listDistributors() }));
-  ad.post('/distributors', (req, res) => res.status(201).json(core.createDistributor(req.user, req.body || {}, req.ip)));
-  ad.patch('/distributors/:id', (req, res) => res.json(core.updateDistributor(req.user, +req.params.id, { name: req.body?.name, active: req.body?.active }, req.ip)));
-  ad.post('/distributors/:id/reset-password', (req, res) => res.json(core.resetDistributorPassword(req.user, +req.params.id, req.ip)));
-  ad.get('/distributors/:id/parcels', (req, res) => res.json({ parcels: core.parcelsByDistributor(+req.params.id, req.query.status) }));
-  ad.get('/distributors/:id/activity', (req, res) => res.json({ events: core.eventLog({ distributorId: +req.params.id, limit: req.query.limit || 200 }) }));
-  ad.post('/parcels/register', (req, res) => res.json(core.registerParcels(req.user, list(req.body?.trackingNumbers), req.ip)));
-  ad.post('/assign', (req, res) => res.json(core.assign(req.user, +req.body?.distributorId, list(req.body?.trackingNumbers), { dryRun: !!req.body?.dryRun, autoRegister: req.body?.autoRegister !== false }, req.ip)));
-  ad.post('/unassign', (req, res) => res.json(core.unassign(req.user, req.body?.tracking, req.ip)));
-  ad.post('/receive/check', (req, res) => res.json(core.receiveCheck(req.user, req.body?.tracking, req.body?.expectedDistributorId)));
-  ad.post('/receive/commit', (req, res) => res.json(core.receiveCommit(req.user, list(req.body?.items, 2000), req.ip)));
-  ad.post('/unaccounted', (req, res) => res.json(core.markUnaccounted(req.user, list(req.body?.trackingNumbers), req.body?.note, req.ip)));
-  ad.post('/unaccounted/resolve', (req, res) => res.json(core.resolveUnaccounted(req.user, req.body?.tracking, req.body?.to, req.body?.note, req.ip)));
-  ad.get('/parcels', (req, res) => res.json({ parcels: core.listParcelsByStatus(String(req.query.status || ''), req.query.limit) }));
-  ad.get('/search', (req, res) => res.json({ results: core.searchParcels(req.query.q) }));
-  ad.get('/parcels/:tn', (req, res) => res.json(core.parcelDetail(req.params.tn)));
-  ad.get('/events', (req, res) => res.json({ events: core.eventLog({ distributorId: +req.query.distributorId || undefined, type: req.query.type, date: req.query.date, q: req.query.q, limit: req.query.limit, offset: req.query.offset }) }));
-  ad.get('/audit', (req, res) => res.json({ entries: core.auditLog(req.query.limit) }));
+  ad.get('/dashboard', async (req, res) => res.json(await core.dashboard()));
+  ad.get('/distributors', async (req, res) => res.json({ distributors: await core.listDistributors() }));
+  ad.post('/distributors', async (req, res) => res.status(201).json(await core.createDistributor(req.user, req.body || {}, req.ip)));
+  ad.patch('/distributors/:id', async (req, res) => res.json(await core.updateDistributor(req.user, +req.params.id, { name: req.body?.name, active: req.body?.active }, req.ip)));
+  ad.post('/distributors/:id/reset-password', async (req, res) => res.json(await core.resetDistributorPassword(req.user, +req.params.id, req.ip)));
+  ad.get('/distributors/:id/parcels', async (req, res) => res.json({ parcels: await core.parcelsByDistributor(+req.params.id, req.query.status) }));
+  ad.get('/distributors/:id/activity', async (req, res) => res.json({ events: await core.eventLog({ distributorId: +req.params.id, limit: req.query.limit || 200 }) }));
+  ad.post('/parcels/register', async (req, res) => res.json(await core.registerParcels(req.user, list(req.body?.trackingNumbers), req.ip)));
+  ad.post('/assign', async (req, res) => res.json(await core.assign(req.user, +req.body?.distributorId, list(req.body?.trackingNumbers), { dryRun: !!req.body?.dryRun, autoRegister: req.body?.autoRegister !== false }, req.ip)));
+  ad.post('/unassign', async (req, res) => res.json(await core.unassign(req.user, req.body?.tracking, req.ip)));
+  ad.post('/receive/check', async (req, res) => res.json(await core.receiveCheck(req.user, req.body?.tracking, req.body?.expectedDistributorId)));
+  ad.post('/receive/commit', async (req, res) => res.json(await core.receiveCommit(req.user, list(req.body?.items, 2000), req.ip)));
+  ad.post('/unaccounted', async (req, res) => res.json(await core.markUnaccounted(req.user, list(req.body?.trackingNumbers), req.body?.note, req.ip)));
+  ad.post('/unaccounted/resolve', async (req, res) => res.json(await core.resolveUnaccounted(req.user, req.body?.tracking, req.body?.to, req.body?.note, req.ip)));
+  ad.get('/parcels', async (req, res) => res.json({ parcels: await core.listParcelsByStatus(String(req.query.status || ''), req.query.limit) }));
+  ad.get('/search', async (req, res) => res.json({ results: await core.searchParcels(req.query.q) }));
+  ad.get('/parcels/:tn', async (req, res) => res.json(await core.parcelDetail(req.params.tn)));
+  ad.get('/events', async (req, res) => res.json({ events: await core.eventLog({ distributorId: +req.query.distributorId || undefined, type: req.query.type, date: req.query.date, q: req.query.q, limit: req.query.limit, offset: req.query.offset }) }));
+  ad.get('/audit', async (req, res) => res.json({ entries: await core.auditLog(req.query.limit) }));
   const dateParam = (d) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new AppError('BAD_INPUT', 'تاريخ غير صالح'); return d; };
-  ad.get('/reports', (req, res) => res.json({ today: core.today(), closings: core.listClosings() }));
-  ad.get('/reports/:date', (req, res) => res.json(core.getReport(dateParam(req.params.date))));
-  ad.get('/reports/:date/csv', (req, res) => {
+  ad.get('/reports', async (req, res) => res.json({ today: core.today(), closings: await core.listClosings() }));
+  ad.get('/reports/:date', async (req, res) => res.json(await core.getReport(dateParam(req.params.date))));
+  ad.get('/reports/:date/csv', async (req, res) => {
     const d = dateParam(req.params.date);
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="daily-closing-${d}.csv"` });
-    res.send(core.reportCsv(d));
+    res.send(await core.reportCsv(d));
   });
-  ad.post('/reports/:date/close', (req, res) => res.json(core.closeDay(req.user, dateParam(req.params.date), req.ip)));
-  ad.get('/settings', (req, res) => res.json({ timezone: core.getTimezone() }));
-  ad.put('/settings', (req, res) => { if (req.body?.timezone) core.setTimezone(req.user, req.body.timezone, req.ip); res.json({ timezone: core.getTimezone() }); });
+  ad.post('/reports/:date/close', async (req, res) => res.json(await core.closeDay(req.user, dateParam(req.params.date), req.ip)));
+  ad.get('/settings', async (req, res) => res.json({ timezone: core.getTimezone() }));
+  ad.put('/settings', async (req, res) => { if (req.body?.timezone) await core.setTimezone(req.user, req.body.timezone, req.ip); res.json({ timezone: core.getTimezone() }); });
   app.use('/api/admin', ad);
 
   app.use('/api', (req, res, next) => next(new AppError('NOT_FOUND', 'المسار غير موجود', 404)));
@@ -124,7 +136,7 @@ function createApp(core, { secureCookies = false } = {}) {
   // ---- static PWA ----
   const pub = path.join(__dirname, '..', 'public');
   app.use(express.static(pub, { setHeaders: (res, p) => { if (/sw\.js$|index\.html$|manifest/.test(p)) res.set('Cache-Control', 'no-cache'); } }));
-  app.get('*', (req, res) => res.sendFile(path.join(pub, 'index.html')));
+  app.get('*', async (req, res) => res.sendFile(path.join(pub, 'index.html')));
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {

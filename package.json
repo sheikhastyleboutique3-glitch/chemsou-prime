@@ -5,20 +5,23 @@
   "private": true,
   "main": "server/index.js",
   "engines": {
-    "node": ">=22.5"
+    "node": ">=20"
   },
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
     "seed:demo": "node scripts/demo-200.js",
     "test:e2e": "node test/e2e/e2e.js"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "express": "^4.22.3",
-    "html5-qrcode": "^2.3.8"
+    "html5-qrcode": "^2.3.8",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
-    "playwright-core": "^1.49.0",
-    "bwip-js": "^4.5.0"
+    "@electric-sql/pglite-socket": "^0.3.4",
+    "bwip-js": "^4.5.0",
+    "playwright-core": "^1.49.0"
   }
 }
