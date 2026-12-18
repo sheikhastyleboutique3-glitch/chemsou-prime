@@ -3,63 +3,63 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { makeWorld, trackingNumbers } = require('./helpers');
 
-function setup() {
-  const w = makeWorld();
+async function setup() {
+  const w = await makeWorld();
   const all = trackingNumbers(200);
-  const reg = w.core.registerParcels(w.admin, all);
+  const reg = await w.core.registerParcels(w.admin, all);
   assert.equal(reg.registered, 200);
   const slices = { hisham: all.slice(0, 30), shamsou: all.slice(30, 70), ayoub: all.slice(70, 120), abdelilah: all.slice(120, 160) };
   for (const [u, list] of Object.entries(slices)) {
-    const r = w.core.assign(w.admin, w.dist[u].id, list, { autoRegister: false });
+    const r = await w.core.assign(w.admin, w.dist[u].id, list, { autoRegister: false });
     assert.equal(r.assigned, list.length); assert.equal(r.errors, 0);
   }
   return { ...w, all, slices, warehouse: all.slice(160) };
 }
 
-test('full day scenario reconciles to 200 and inventory moves only on physical receipt', () => {
-  const { core, admin, dist, slices, all } = setup();
-  let d = core.dashboard();
+test('full day scenario reconciles to 200 and inventory moves only on physical receipt', async () => {
+  const { core, admin, dist, slices, all } = await setup();
+  let d = await core.dashboard();
   assert.deepEqual([d.total, d.inWarehouse, d.assigned], [200, 40, 160]);
 
   // Hisham: 20 delivered, 2 cancelled (with notes), 3 returns declared, 5 untouched
   const h = dist.hisham.user, hs = slices.hisham;
-  hs.slice(0, 20).forEach((t) => core.distributorAction(h, t, 'DELIVERED', null));
-  hs.slice(20, 22).forEach((t) => core.distributorAction(h, t, 'CANCELLED', 'الزبون رفض الاستلام'));
-  hs.slice(22, 25).forEach((t) => core.distributorAction(h, t, 'RETURNED', 'تعذر التسليم'));
+  for (const t of hs.slice(0, 20)) await core.distributorAction(h, t, 'DELIVERED', null);
+  for (const t of hs.slice(20, 22)) await core.distributorAction(h, t, 'CANCELLED', 'الزبون رفض الاستلام');
+  for (const t of hs.slice(22, 25)) await core.distributorAction(h, t, 'RETURNED', 'تعذر التسليم');
   // Others: deliver most, a few returns
   const sh = dist.shamsou.user, ay = dist.ayoub.user, ab = dist.abdelilah.user;
-  slices.shamsou.slice(0, 30).forEach((t) => core.distributorAction(sh, t, 'DELIVERED'));
-  slices.shamsou.slice(30, 35).forEach((t) => core.distributorAction(sh, t, 'RETURNED'));
-  slices.ayoub.slice(0, 35).forEach((t) => core.distributorAction(ay, t, 'DELIVERED'));
-  slices.ayoub.slice(35, 42).forEach((t) => core.distributorAction(ay, t, 'RETURNED'));
-  slices.ayoub.slice(42, 45).forEach((t) => core.distributorAction(ay, t, 'CANCELLED'));
-  slices.abdelilah.slice(0, 28).forEach((t) => core.distributorAction(ab, t, 'DELIVERED'));
-  slices.abdelilah.slice(28, 34).forEach((t) => core.distributorAction(ab, t, 'RETURNED'));
+  for (const t of slices.shamsou.slice(0, 30)) await core.distributorAction(sh, t, 'DELIVERED');
+  for (const t of slices.shamsou.slice(30, 35)) await core.distributorAction(sh, t, 'RETURNED');
+  for (const t of slices.ayoub.slice(0, 35)) await core.distributorAction(ay, t, 'DELIVERED');
+  for (const t of slices.ayoub.slice(35, 42)) await core.distributorAction(ay, t, 'RETURNED');
+  for (const t of slices.ayoub.slice(42, 45)) await core.distributorAction(ay, t, 'CANCELLED');
+  for (const t of slices.abdelilah.slice(0, 28)) await core.distributorAction(ab, t, 'DELIVERED');
+  for (const t of slices.abdelilah.slice(28, 34)) await core.distributorAction(ab, t, 'RETURNED');
 
-  d = core.dashboard();
+  d = await core.dashboard();
   assert.equal(d.delivered, 20 + 30 + 35 + 28);
   assert.equal(d.returned, 0, 'declared returns must NOT count as warehouse receipt');
   assert.equal(d.returnPending, 3 + 5 + 7 + 6);
   assert.equal(d.cancelled, 2 + 3);
   assert.equal(d.inWarehouse, 40, 'warehouse inventory unchanged before physical receipt');
-  assert.equal(core.distributorSummary(h).outstanding, 10, 'Hisham: 2 cancelled + 3 return pending + 5 untouched');
+  assert.equal((await core.distributorSummary(h)).outstanding, 10, 'Hisham: 2 cancelled + 3 return pending + 5 untouched');
 
   // RECEIVER: Hisham's 3 declared returns + 2 cancelled; Shamsou's 5
   const items = [...hs.slice(20, 25), ...slices.shamsou.slice(30, 35)].map((t) => ({ tracking: t }));
-  const res = core.receiveCommit(admin, items);
+  const res = await core.receiveCommit(admin, items);
   assert.equal(res.received, 10);
   assert.deepEqual(res.byDistributor, { 'هشام': 5, 'شمسو': 5 });
-  d = core.dashboard();
+  d = await core.dashboard();
   assert.equal(d.returned, 10);
   assert.equal(d.returnPending, 3 + 5 + 7 + 6 - 3 - 5 + 0); // Hisham's 3 and Shamsou's 5 were pending
   assert.equal(d.cancelled, 3, "Hisham's 2 cancelled were physically received");
   // Duplicate receipt rejected
-  const again = core.receiveCommit(admin, [{ tracking: hs[22] }]);
+  const again = await core.receiveCommit(admin, [{ tracking: hs[22] }]);
   assert.equal(again.received, 0); assert.equal(again.results[0].result, 'ALREADY_RECEIVED');
 
   // Daily report reconciles
   const date = core.today();
-  const rep = core.computeReport(date);
+  const rep = await core.computeReport(date);
   assert.equal(rep.totals.scope, 160);
   assert.equal(rep.global.total, 200);
   assert.equal(rep.reconciled, true);
@@ -69,227 +69,240 @@ test('full day scenario reconciles to 200 and inventory moves only on physical r
   assert.equal(Object.values(rep.global.byStatus).reduce((a, b) => a + b, 0), 200);
 
   // Close: snapshot is stored and survives later changes; second close rejected
-  const closed = core.closeDay(admin, date);
+  const closed = await core.closeDay(admin, date);
   assert.equal(closed.closed, true);
-  core.distributorAction(h, hs[25], 'DELIVERED');
-  const snap = core.getReport(date);
+  await core.distributorAction(h, hs[25], 'DELIVERED');
+  const snap = await core.getReport(date);
   assert.equal(snap.closed, true);
   assert.equal(snap.totals.delivered, rep.totals.delivered, 'snapshot must not change after closing');
-  assert.throws(() => core.closeDay(admin, date), /مُغلق/);
-  assert.throws(() => core.db.prepare("UPDATE daily_closings SET snapshot_data='x'").run(), /immutable/);
+  await assert.rejects(() => core.closeDay(admin, date), /مُغلق/);
+  await assert.rejects(() => core.db.query("UPDATE daily_closings SET snapshot_data='x'"), /immutable/);
   assert.ok(all.length === 200);
 });
 
-test('as-of reporting: past day is computed from the event log, not current state', () => {
-  const { core, admin, dist, slices, clock } = setup();
+test('as-of reporting: past day is computed from the event log, not current state', async () => {
+  const { core, admin, dist, slices, clock } = await setup();
   const day1 = core.today();
-  slices.hisham.slice(0, 10).forEach((t) => core.distributorAction(dist.hisham.user, t, 'DELIVERED'));
+  for (const t of slices.hisham.slice(0, 10)) await core.distributorAction(dist.hisham.user, t, 'DELIVERED');
   clock.advance(36 * 3600 * 1000); // two days later
   const day2 = core.today();
   assert.notEqual(day1, day2);
-  slices.hisham.slice(10, 15).forEach((t) => core.distributorAction(dist.hisham.user, t, 'DELIVERED'));
-  const r1 = core.computeReport(day1).rows.find((r) => r.name === 'هشام');
+  for (const t of slices.hisham.slice(10, 15)) await core.distributorAction(dist.hisham.user, t, 'DELIVERED');
+  const r1 = (await core.computeReport(day1)).rows.find((r) => r.name === 'هشام');
   assert.equal(r1.delivered, 10); assert.equal(r1.scope, 30);
-  const r2 = core.computeReport(day2).rows.find((r) => r.name === 'هشام');
+  const r2 = (await core.computeReport(day2)).rows.find((r) => r.name === 'هشام');
   assert.equal(r2.carriedIn, 20, 'delivered-yesterday parcels leave scope, 20 carried in');
   assert.equal(r2.delivered, 5);
-  assert.equal(core.computeReport(day2).reconciled, true);
+  assert.equal((await core.computeReport(day2)).reconciled, true);
 });
 
-test('assignment duplicates and conflicts', () => {
-  const { core, admin, dist, slices, warehouse } = setup();
+test('assignment duplicates and conflicts', async () => {
+  const { core, admin, dist, slices, warehouse } = await setup();
   const h = dist.hisham.id, s = dist.shamsou.id;
-  let r = core.assign(admin, h, [warehouse[0], warehouse[0], warehouse[1]]);
+  let r = await core.assign(admin, h, [warehouse[0], warehouse[0], warehouse[1]]);
   assert.deepEqual([r.assigned, r.duplicates], [2, 1]);
-  r = core.assign(admin, h, [warehouse[0]]);
+  r = await core.assign(admin, h, [warehouse[0]]);
   assert.equal(r.results[0].result, 'DUPLICATE');
-  r = core.assign(admin, s, [warehouse[0]]);
+  r = await core.assign(admin, s, [warehouse[0]]);
   assert.equal(r.results[0].result, 'ASSIGNED_ELSEWHERE'); assert.equal(r.errors, 1);
-  assert.equal(core.parcelDetail(warehouse[0]).responsible, 'هشام', 'ownership unchanged');
+  assert.equal((await core.parcelDetail(warehouse[0])).responsible, 'هشام', 'ownership unchanged');
   // delivered parcel cannot be re-assigned
-  core.distributorAction(dist.hisham.user, slices.hisham[0], 'DELIVERED');
-  assert.equal(core.assign(admin, s, [slices.hisham[0]]).results[0].result, 'ALREADY_DELIVERED');
+  await core.distributorAction(dist.hisham.user, slices.hisham[0], 'DELIVERED');
+  assert.equal((await core.assign(admin, s, [slices.hisham[0]])).results[0].result, 'ALREADY_DELIVERED');
   // dry run writes nothing
-  const before = core.dashboard().inWarehouse;
-  const dry = core.assign(admin, s, [warehouse[5], warehouse[6]], { dryRun: true });
-  assert.equal(dry.assigned, 2); assert.equal(core.dashboard().inWarehouse, before);
+  const before = (await core.dashboard()).inWarehouse;
+  const dry = await core.assign(admin, s, [warehouse[5], warehouse[6]], { dryRun: true });
+  assert.equal(dry.assigned, 2); assert.equal((await core.dashboard()).inWarehouse, before);
   // invalid input rejected, registered unknown auto-registers
-  assert.equal(core.assign(admin, s, ['ab']).results[0].result, 'INVALID');
-  assert.equal(core.assign(admin, s, ['NEW-0001']).results[0].newlyRegistered, true);
-  assert.equal(core.assign(admin, s, ['NEW-0002'], { autoRegister: false }).results[0].result, 'UNKNOWN');
+  assert.equal((await core.assign(admin, s, ['ab'])).results[0].result, 'INVALID');
+  assert.equal((await core.assign(admin, s, ['NEW-0001'])).results[0].newlyRegistered, true);
+  assert.equal((await core.assign(admin, s, ['NEW-0002'], { autoRegister: false })).results[0].result, 'UNKNOWN');
   // inactive distributor cannot receive
-  core.updateDistributor(admin, dist.abdelilah.id, { active: false });
-  assert.throws(() => core.assign(admin, dist.abdelilah.id, [warehouse[9]]), /غير مفعّل/);
+  await core.updateDistributor(admin, dist.abdelilah.id, { active: false });
+  await assert.rejects(() => core.assign(admin, dist.abdelilah.id, [warehouse[9]]), /غير مفعّل/);
 });
 
-test('tracking numbers preserved exactly (leading zeros, case, alphanumerics)', () => {
-  const { core, admin, dist } = setup();
-  core.assign(admin, dist.hisham.id, ['000000000123', 'cp00ab9DZ', '\u200b 0042 ']);
-  const rows = core.distributorParcels(dist.hisham.user).map((p) => p.tracking);
+test('tracking numbers preserved exactly (leading zeros, case, alphanumerics)', async () => {
+  const { core, admin, dist } = await setup();
+  await core.assign(admin, dist.hisham.id, ['000000000123', 'cp00ab9DZ', '\u200b 0042 ']);
+  const rows = (await core.distributorParcels(dist.hisham.user)).map((p) => p.tracking);
   assert.ok(rows.includes('000000000123')); assert.ok(rows.includes('cp00ab9DZ')); assert.ok(rows.includes('0042'));
-  assert.equal(core.parcelDetail('000000000123').tracking, '000000000123');
-  assert.throws(() => core.parcelDetail('123'), /غير معروف/, '123 is not 000000000123');
+  assert.equal((await core.parcelDetail('000000000123')).tracking, '000000000123');
+  await assert.rejects(() => core.parcelDetail('123'), /غير معروف/, '123 is not 000000000123');
 });
 
-test('distributor permissions: cannot touch or see other distributors parcels', () => {
-  const { core, dist, slices } = setup();
+test('distributor permissions: cannot touch or see other distributors parcels', async () => {
+  const { core, dist, slices } = await setup();
   const h = dist.hisham.user;
   const foreign = slices.shamsou[0];
-  assert.throws(() => core.distributorLookup(h, foreign), (e) => e.code === 'NOT_YOURS' && e.status === 403);
-  assert.throws(() => core.distributorAction(h, foreign, 'DELIVERED'), (e) => e.code === 'NOT_YOURS');
-  assert.equal(core.parcelDetail(foreign).status, 'ASSIGNED', 'no mutation happened');
-  assert.throws(() => core.distributorLookup(h, 'ZZZ-UNKNOWN'), (e) => e.code === 'UNKNOWN_TRACKING');
-  assert.ok(!core.distributorParcels(h).some((p) => p.tracking === foreign));
-  assert.ok(!core.distributorHistory(h).some((e) => e.tracking === foreign));
+  await assert.rejects(() => core.distributorLookup(h, foreign), (e) => e.code === 'NOT_YOURS' && e.status === 403);
+  await assert.rejects(() => core.distributorAction(h, foreign, 'DELIVERED'), (e) => e.code === 'NOT_YOURS');
+  assert.equal((await core.parcelDetail(foreign)).status, 'ASSIGNED', 'no mutation happened');
+  await assert.rejects(() => core.distributorLookup(h, 'ZZZ-UNKNOWN'), (e) => e.code === 'UNKNOWN_TRACKING');
+  assert.ok(!(await core.distributorParcels(h)).some((p) => p.tracking === foreign));
+  assert.ok(!(await core.distributorHistory(h)).some((e) => e.tracking === foreign));
   // warehouse parcel (never assigned) is also not visible
-  assert.throws(() => core.distributorLookup(h, trackingNumbers(200)[190]), (e) => e.code === 'NOT_YOURS');
+  await assert.rejects(() => core.distributorLookup(h, trackingNumbers(200)[190]), (e) => e.code === 'NOT_YOURS');
   // an admin user object cannot use the distributor API
-  assert.throws(() => core.distributorSummary({ role: 'ADMIN', id: 1 }), (e) => e.status === 403);
+  await assert.rejects(() => core.distributorSummary({ role: 'ADMIN', id: 1 }), (e) => e.status === 403);
   // forged distributorId on user object is irrelevant: only server-issued sessions create users (see http tests)
 });
 
-test('state machine: no duplicate delivery, cancel != delivered, return != receipt', () => {
-  const { core, dist, slices } = setup();
+test('state machine: no duplicate delivery, cancel != delivered, return != receipt', async () => {
+  const { core, dist, slices } = await setup();
   const h = dist.hisham.user; const [a, b, c] = slices.hisham;
-  core.distributorAction(h, a, 'DELIVERED');
-  assert.throws(() => core.distributorAction(h, a, 'DELIVERED'), (e) => e.code === 'INVALID_STATE' && /مسبقاً/.test(e.message));
-  assert.throws(() => core.distributorAction(h, a, 'CANCELLED'), (e) => e.code === 'INVALID_STATE');
-  assert.equal(core.distributorLookup(h, a).status, 'DELIVERED');
-  assert.equal(core.distributorLookup(h, a).allowedActions.length, 0);
-  core.distributorAction(h, b, 'CANCELLED', 'x');
-  assert.equal(core.parcelDetail(b).custody, 'DISTRIBUTOR', 'cancelled stays in distributor custody');
-  assert.equal(core.dashboard().delivered, 1);
-  core.distributorAction(h, b, 'RETURNED'); // cancelled -> return pending allowed
-  assert.throws(() => core.distributorAction(h, b, 'DELIVERED'), (e) => e.code === 'INVALID_STATE');
-  core.distributorAction(h, c, 'RETURNED', 'n');
-  assert.equal(core.parcelDetail(c).custody, 'DISTRIBUTOR');
-  assert.equal(core.dashboard().returned, 0);
+  await core.distributorAction(h, a, 'DELIVERED');
+  await assert.rejects(() => core.distributorAction(h, a, 'DELIVERED'), (e) => e.code === 'INVALID_STATE' && /مسبقاً/.test(e.message));
+  await assert.rejects(() => core.distributorAction(h, a, 'CANCELLED'), (e) => e.code === 'INVALID_STATE');
+  assert.equal((await core.distributorLookup(h, a)).status, 'DELIVERED');
+  assert.equal((await core.distributorLookup(h, a)).allowedActions.length, 0);
+  await core.distributorAction(h, b, 'CANCELLED', 'x');
+  assert.equal((await core.parcelDetail(b)).custody, 'DISTRIBUTOR', 'cancelled stays in distributor custody');
+  assert.equal((await core.dashboard()).delivered, 1);
+  await core.distributorAction(h, b, 'RETURNED'); // cancelled -> return pending allowed
+  await assert.rejects(() => core.distributorAction(h, b, 'DELIVERED'), (e) => e.code === 'INVALID_STATE');
+  await core.distributorAction(h, c, 'RETURNED', 'n');
+  assert.equal((await core.parcelDetail(c)).custody, 'DISTRIBUTOR');
+  assert.equal((await core.dashboard()).returned, 0);
   // notes bounded & stored with timestamp and actor
-  const ev = core.parcelDetail(c).events.at(-1);
+  const ev = (await core.parcelDetail(c)).events.at(-1);
   assert.equal(ev.note, 'n'); assert.equal(ev.type, 'RETURN_DECLARED'); assert.ok(ev.at); assert.equal(ev.by, 'هشام');
 });
 
-test('idempotent operations (offline replay) and conflict handling', () => {
-  const { core, dist, slices } = setup();
+test('idempotent operations (offline replay) and conflict handling', async () => {
+  const { core, dist, slices } = await setup();
   const h = dist.hisham.user; const t = slices.hisham[0];
-  const r1 = core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-1', clientTime: '2025-03-10T09:00:00Z' });
-  const r2 = core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-1' });
+  const r1 = await core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-1', clientTime: '2025-03-10T09:00:00Z' });
+  const r2 = await core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-1' });
   assert.equal(r1.replayed, false); assert.equal(r2.replayed, true);
-  assert.equal(core.parcelDetail(t).events.filter((e) => e.type === 'DELIVERED').length, 1);
-  assert.equal(core.parcelDetail(t).events.at(-1).clientTime, '2025-03-10T09:00:00Z');
+  assert.equal((await core.parcelDetail(t)).events.filter((e) => e.type === 'DELIVERED').length, 1);
+  assert.equal((await core.parcelDetail(t)).events.at(-1).clientTime, '2025-03-10T09:00:00Z');
   // a replayed key from another user is refused
-  assert.throws(() => core.distributorAction(dist.shamsou.user, t, 'DELIVERED', null, { opKey: 'op-1' }), (e) => e.status === 403);
+  await assert.rejects(() => core.distributorAction(dist.shamsou.user, t, 'DELIVERED', null, { opKey: 'op-1' }), (e) => e.status === 403);
   // queued offline action that is stale is rejected by server validation (different op key, same parcel)
-  assert.throws(() => core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-2' }), (e) => e.code === 'INVALID_STATE');
+  await assert.rejects(() => core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'op-2' }), (e) => e.code === 'INVALID_STATE');
 });
 
-test('RECEIVER rules: warnings, review for wrong distributor, no silent ownership change', () => {
-  const { core, admin, dist, slices } = setup();
+test('RECEIVER rules: warnings, review for wrong distributor, no silent ownership change', async () => {
+  const { core, admin, dist, slices } = await setup();
   const t = slices.shamsou[0];
-  core.distributorAction(dist.shamsou.user, t, 'RETURNED');
-  const chk = core.receiveCheck(admin, t, dist.hisham.id);
+  await core.distributorAction(dist.shamsou.user, t, 'RETURNED');
+  const chk = await core.receiveCheck(admin, t, dist.hisham.id);
   assert.equal(chk.ok, true); assert.equal(chk.requiresConfirm, true); assert.match(chk.warnings[0], /شمسو/);
   assert.equal(chk.previousStatus, 'RETURN_PENDING'); assert.equal(chk.distributorName, 'شمسو');
-  let r = core.receiveCommit(admin, [{ tracking: t, expectedDistributorId: dist.hisham.id }]);
+  let r = await core.receiveCommit(admin, [{ tracking: t, expectedDistributorId: dist.hisham.id }]);
   assert.equal(r.received, 0); assert.equal(r.results[0].result, 'NEEDS_REVIEW');
-  assert.equal(core.parcelDetail(t).status, 'RETURN_PENDING');
-  r = core.receiveCommit(admin, [{ tracking: t, expectedDistributorId: dist.hisham.id, confirmed: true, note: 'تالف' }]);
+  assert.equal((await core.parcelDetail(t)).status, 'RETURN_PENDING');
+  r = await core.receiveCommit(admin, [{ tracking: t, expectedDistributorId: dist.hisham.id, confirmed: true, note: 'تالف' }]);
   assert.equal(r.received, 1);
-  const det = core.parcelDetail(t);
+  const det = await core.parcelDetail(t);
   assert.equal(det.status, 'RETURNED_TO_WAREHOUSE'); assert.equal(det.custody, 'WAREHOUSE');
   assert.equal(det.receipts[0].previousDistributor, 'شمسو'); assert.equal(det.receipts[0].receivedBy, 'المدير'); assert.equal(det.receipts[0].note, 'تالف');
   assert.ok(det.receivedAt);
   // delivered and unknown are blocked
-  core.distributorAction(dist.hisham.user, slices.hisham[0], 'DELIVERED');
-  assert.equal(core.receiveCheck(admin, slices.hisham[0]).code, 'ALREADY_DELIVERED');
-  assert.equal(core.receiveCheck(admin, 'NOPE-123').code, 'UNKNOWN_TRACKING');
+  await core.distributorAction(dist.hisham.user, slices.hisham[0], 'DELIVERED');
+  assert.equal((await core.receiveCheck(admin, slices.hisham[0])).code, 'ALREADY_DELIVERED');
+  assert.equal((await core.receiveCheck(admin, 'NOPE-123')).code, 'UNKNOWN_TRACKING');
   // undeclared (still ASSIGNED) parcel is receivable with a warning
-  const u = core.receiveCheck(admin, slices.hisham[1]);
+  const u = await core.receiveCheck(admin, slices.hisham[1]);
   assert.equal(u.ok, true); assert.equal(u.warnings.length, 1);
   // duplicate within one session
-  r = core.receiveCommit(admin, [{ tracking: slices.hisham[1] }, { tracking: slices.hisham[1] }]);
+  r = await core.receiveCommit(admin, [{ tracking: slices.hisham[1] }, { tracking: slices.hisham[1] }]);
   assert.deepEqual([r.received, r.rejected], [1, 1]);
   // returned parcel can be assigned again, to a different distributor, creating a new assignment
-  const re = core.assign(admin, dist.ayoub.id, [t]);
-  assert.equal(re.assigned, 1); assert.equal(core.parcelDetail(t).responsible, 'أيوب');
-  assert.throws(() => core.distributorLookup(dist.shamsou.user, t), (e) => e.code === 'NOT_YOURS');
+  const re = await core.assign(admin, dist.ayoub.id, [t]);
+  assert.equal(re.assigned, 1); assert.equal((await core.parcelDetail(t)).responsible, 'أيوب');
+  await assert.rejects(() => core.distributorLookup(dist.shamsou.user, t), (e) => e.code === 'NOT_YOURS');
 });
 
-test('UNACCOUNTED flow is explicit and never automatic', () => {
-  const { core, admin, dist, slices } = setup();
+test('UNACCOUNTED flow is explicit and never automatic', async () => {
+  const { core, admin, dist, slices } = await setup();
   const t = slices.ayoub[0];
-  assert.equal(core.dashboard().unaccounted, 0);
-  const m = core.markUnaccounted(admin, [t, 'NOPE-999'], 'لم يحضر');
+  assert.equal((await core.dashboard()).unaccounted, 0);
+  const m = await core.markUnaccounted(admin, [t, 'NOPE-999'], 'لم يحضر');
   assert.deepEqual([m.marked, m.rejected], [1, 1]);
-  assert.equal(core.dashboard().unaccounted, 1);
-  assert.equal(core.computeReport(core.today()).totals.unaccounted, 1);
-  assert.equal(core.computeReport(core.today()).reconciled, true);
-  assert.throws(() => core.distributorAction(dist.ayoub.user, t, 'DELIVERED'), (e) => e.code === 'INVALID_STATE');
-  assert.equal(core.assign(admin, dist.hisham.id, [t]).results[0].result, 'NEEDS_RESOLVE');
+  assert.equal((await core.dashboard()).unaccounted, 1);
+  assert.equal((await core.computeReport(core.today())).totals.unaccounted, 1);
+  assert.equal((await core.computeReport(core.today())).reconciled, true);
+  await assert.rejects(() => core.distributorAction(dist.ayoub.user, t, 'DELIVERED'), (e) => e.code === 'INVALID_STATE');
+  assert.equal((await core.assign(admin, dist.hisham.id, [t])).results[0].result, 'NEEDS_RESOLVE');
   // found in receiver -> requires confirmation
-  assert.equal(core.receiveCheck(admin, t).requiresConfirm, true);
-  core.resolveUnaccounted(admin, t, 'ASSIGNED', 'وُجد مع الموزع');
-  assert.equal(core.parcelDetail(t).status, 'ASSIGNED');
+  assert.equal((await core.receiveCheck(admin, t)).requiresConfirm, true);
+  await core.resolveUnaccounted(admin, t, 'ASSIGNED', 'وُجد مع الموزع');
+  assert.equal((await core.parcelDetail(t)).status, 'ASSIGNED');
 });
 
-test('database enforces integrity even if application code is bypassed', () => {
-  const { core, slices } = setup();
+test('database enforces integrity even if application code is bypassed', async () => {
+  const { core, slices } = await setup();
   const db = core.db; const t = slices.hisham[0];
-  assert.throws(() => db.prepare("UPDATE parcel_events SET note='x'").run(), /immutable/);
-  assert.throws(() => db.prepare('DELETE FROM parcel_events').run(), /immutable/);
-  assert.throws(() => db.prepare('DELETE FROM assignments').run(), /immutable/);
-  assert.throws(() => db.prepare('DELETE FROM audit_log').run(), /immutable/);
-  assert.throws(() => db.prepare('DELETE FROM parcels').run(), /cannot be deleted/);
-  assert.throws(() => db.prepare("UPDATE parcels SET tracking_number='X1X1' WHERE tracking_number=?").run(t), /immutable/);
-  // illegal transition: ASSIGNED -> RETURN... fine, but DELIVERED -> ASSIGNED is not
-  core.db.prepare("UPDATE parcels SET current_status='DELIVERED', custody='CUSTOMER' WHERE tracking_number=?").run(t);
-  assert.throws(() => db.prepare("UPDATE parcels SET current_status='ASSIGNED', custody='DISTRIBUTOR' WHERE tracking_number=?").run(t), /illegal status transition/);
-  // status/custody consistency
-  assert.throws(() => db.prepare("UPDATE parcels SET custody='WAREHOUSE' WHERE tracking_number=?").run(t), /CHECK/);
-  assert.throws(() => db.prepare("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES (?, 'IN_WAREHOUSE','WAREHOUSE','a','a')").run(slices.hisham[1]), /UNIQUE/);
+  await assert.rejects(() => db.query("UPDATE parcel_events SET note='x'"), /immutable/);
+  await assert.rejects(() => db.query('DELETE FROM parcel_events'), /immutable/);
+  await assert.rejects(() => db.query('TRUNCATE parcel_events CASCADE'), /immutable/);
+  await assert.rejects(() => db.query('DELETE FROM assignments'), /immutable/);
+  await assert.rejects(() => db.query('DELETE FROM audit_log'), /immutable/);
+  await assert.rejects(() => db.query('DELETE FROM parcels'), /cannot be deleted/);
+  await assert.rejects(() => db.query("UPDATE parcels SET tracking_number='X1X1' WHERE tracking_number=$1", [t]), /immutable/);
+  // legal transition through raw SQL is allowed, an illegal one is not (DELIVERED is final)
+  await db.query("UPDATE parcels SET current_status='DELIVERED', custody='CUSTOMER' WHERE tracking_number=$1", [t]);
+  await assert.rejects(() => db.query("UPDATE parcels SET current_status='ASSIGNED', custody='DISTRIBUTOR' WHERE tracking_number=$1", [t]), /illegal status transition/);
+  // status/custody consistency and uniqueness
+  await assert.rejects(() => db.query("UPDATE parcels SET custody='WAREHOUSE' WHERE tracking_number=$1", [t]), (e) => e.code === '23514');
+  await assert.rejects(() => db.query("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ($1,'IN_WAREHOUSE','WAREHOUSE','a','a')", [slices.hisham[1]]), (e) => e.code === '23505');
 });
 
-test('atomicity: a failing batch leaves no partial assignment', () => {
-  const { core, admin, dist, warehouse } = setup();
-  const orig = core.db.prepare.bind(core.db);
+test('atomicity: a failing batch leaves no partial assignment', async () => {
+  const { core, admin, dist, warehouse } = await setup();
+  const origTx = core.db.tx;
   let n = 0;
-  core.db.prepare = (sql) => {
-    const st = orig(sql);
-    if (/INSERT INTO parcel_events/.test(sql)) { const run = st.run.bind(st); st.run = (...a) => { if (++n === 3) throw new Error('boom'); return run(...a); }; }
-    return st;
-  };
-  const before = core.dashboard();
-  assert.throws(() => core.assign(admin, dist.hisham.id, warehouse.slice(0, 5)), /boom/);
-  core.db.prepare = orig;
-  assert.deepEqual(core.dashboard().assigned, before.assigned);
-  assert.equal(core.db.prepare('SELECT COUNT(*) c FROM assignments').get().c, 160);
+  core.db.tx = (fn) => origTx((c) => fn({ ...c, query: (sql, p) => { if (/INSERT INTO parcel_events/.test(sql) && ++n === 3) throw new Error('boom'); return c.query(sql, p); } }));
+  const before = await core.dashboard();
+  await assert.rejects(() => core.assign(admin, dist.hisham.id, warehouse.slice(0, 5)), /boom/);
+  core.db.tx = origTx;
+  assert.equal((await core.dashboard()).assigned, before.assigned);
+  assert.equal((await core.db.one('SELECT COUNT(*)::int c FROM assignments')).c, 160);
+  assert.equal((await core.db.one("SELECT COUNT(*)::int c FROM parcels WHERE current_status='IN_WAREHOUSE'")).c, 40);
 });
 
-test('timezone: day boundaries follow configured timezone', () => {
-  const { core, admin } = setup();
-  core.setTimezone(admin, 'Asia/Riyadh');
+test('concurrency: two simultaneous actions on one parcel, only one wins', async () => {
+  const { core, admin, dist, slices, warehouse } = await setup();
+  const h = dist.hisham.user; const t = slices.hisham[0];
+  const r = await Promise.allSettled([core.distributorAction(h, t, 'DELIVERED'), core.distributorAction(h, t, 'CANCELLED'), core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'x1' }), core.distributorAction(h, t, 'DELIVERED', null, { opKey: 'x1' })]);
+  const ok = r.filter((x) => x.status === 'fulfilled' && !x.value.replayed).length;
+  assert.equal(ok, 1, 'exactly one state change');
+  const evs = (await core.parcelDetail(t)).events.filter((e) => ['DELIVERED', 'CANCELLED'].includes(e.type));
+  assert.equal(evs.length, 1);
+  // two admins assigning the same warehouse parcel to different distributors at once
+  const w = warehouse[0];
+  const [a1, a2] = await Promise.all([core.assign(admin, dist.ayoub.id, [w]), core.assign(admin, dist.shamsou.id, [w])]);
+  assert.equal(a1.assigned + a2.assigned, 1);
+  assert.equal((await core.db.one('SELECT COUNT(*)::int c FROM assignments a JOIN parcels p ON p.id=a.parcel_id WHERE p.tracking_number=$1', [w])).c, 1);
+});
+
+test('timezone: day boundaries follow configured timezone', async () => {
+  const { core, admin } = await setup();
+  await core.setTimezone(admin, 'Asia/Riyadh');
   core.now = () => new Date('2025-03-10T21:30:00Z'); // 00:30 on the 11th in Riyadh (UTC+3)
   assert.equal(core.today(), '2025-03-11');
-  core.setTimezone(admin, 'Africa/Algiers'); // UTC+1
+  await core.setTimezone(admin, 'Africa/Algiers'); // UTC+1
   assert.equal(core.today(), '2025-03-10');
-  assert.throws(() => core.setTimezone(admin, 'Mars/Phobos'), /غير صالحة/);
+  await assert.rejects(() => core.setTimezone(admin, 'Mars/Phobos'), /غير صالحة/);
 });
 
-test('CSV export contains BOM, totals and Arabic', () => {
-  const { core } = setup();
-  const csv = core.reportCsv(core.today());
+test('CSV export contains BOM, totals and Arabic', async () => {
+  const { core } = await setup();
+  const csv = await core.reportCsv(core.today());
   assert.ok(csv.startsWith('\ufeff')); assert.match(csv, /هشام/); assert.match(csv, /المجموع,160/);
 });
 
-test('deactivated distributor loses access immediately', () => {
-  const { core, admin, dist } = setup();
-  const { token } = core.login('hisham', 'hisham-pass-1234', 'x');
-  assert.ok(core.userByToken(token));
-  core.updateDistributor(admin, dist.hisham.id, { active: false });
-  assert.equal(core.userByToken(token), null);
-  assert.throws(() => core.login('hisham', 'hisham-pass-1234', 'x'), (e) => e.code === 'BAD_LOGIN');
-  core.updateDistributor(admin, dist.hisham.id, { active: true });
-  const reset = core.resetDistributorPassword(admin, dist.hisham.id);
-  assert.throws(() => core.login('hisham', 'hisham-pass-1234', 'x'));
-  assert.ok(core.login('hisham', reset.newPassword, 'x').user.mustChangePassword);
+test('deactivated distributor loses access immediately', async () => {
+  const { core, admin, dist } = await setup();
+  const { token } = await core.login('hisham', 'hisham-pass-1234', 'x');
+  assert.ok(await core.userByToken(token));
+  await core.updateDistributor(admin, dist.hisham.id, { active: false });
+  assert.equal(await core.userByToken(token), null);
+  await assert.rejects(() => core.login('hisham', 'hisham-pass-1234', 'x'), (e) => e.code === 'BAD_LOGIN');
+  await core.updateDistributor(admin, dist.hisham.id, { active: true });
+  const reset = await core.resetDistributorPassword(admin, dist.hisham.id);
+  await assert.rejects(() => core.login('hisham', 'hisham-pass-1234', 'x'));
+  assert.ok((await core.login('hisham', reset.newPassword, 'x')).user.mustChangePassword);
 });

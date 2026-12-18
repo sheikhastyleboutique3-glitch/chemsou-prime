@@ -1,8 +1,9 @@
 'use strict';
-// Relational schema. Business rules that must hold even if application code is buggy are enforced here:
-//  - unique tracking numbers, status<->custody consistency (CHECK)
+// PostgreSQL schema. Rules that must hold even if application code is buggy are enforced here:
+//  - unique tracking numbers, status <-> custody consistency (CHECK)
 //  - only legal status transitions (trigger + status_transitions table)
-//  - immutable history tables (triggers block UPDATE/DELETE)
+//  - immutable history tables (triggers block UPDATE / DELETE / TRUNCATE)
+// Timestamps are stored as fixed-format UTC ISO-8601 text (always "YYYY-MM-DDTHH:MM:SS.mmmZ"), so text order = time order.
 
 const TRANSITIONS = {
   IN_WAREHOUSE: ['ASSIGNED', 'UNACCOUNTED'],
@@ -13,34 +14,32 @@ const TRANSITIONS = {
   UNACCOUNTED: ['ASSIGNED', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'],
   DELIVERED: [],
 };
-
 const STATUS_LIST = Object.keys(TRANSITIONS);
 const q = (arr) => arr.map((s) => `'${s}'`).join(',');
-
 const IMMUTABLE = ['parcel_events', 'assignments', 'warehouse_receipts', 'daily_closings', 'audit_log'];
 
 const SCHEMA = `
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS distributors (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_distributors_name ON distributors (lower(name));
 
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  id SERIAL PRIMARY KEY,
+  username TEXT NOT NULL,
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('ADMIN','DISTRIBUTOR')),
   distributor_id INTEGER UNIQUE REFERENCES distributors(id),
-  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
-  must_change_password INTEGER NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TEXT NOT NULL,
   CHECK ((role = 'DISTRIBUTOR' AND distributor_id IS NOT NULL) OR (role = 'ADMIN' AND distributor_id IS NULL))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username ON users (lower(username));
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -48,6 +47,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS status_transitions (
 );
 
 CREATE TABLE IF NOT EXISTS parcels (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   tracking_number TEXT NOT NULL UNIQUE,
   current_status TEXT NOT NULL CHECK (current_status IN (${q(STATUS_LIST)})),
   custody TEXT NOT NULL CHECK (custody IN ('WAREHOUSE','DISTRIBUTOR','CUSTOMER','UNKNOWN')),
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS parcels (
   current_assignment_id INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  CHECK (
+  CONSTRAINT parcel_status_custody CHECK (
     (current_status IN ('IN_WAREHOUSE','RETURNED_TO_WAREHOUSE') AND custody = 'WAREHOUSE' AND current_distributor_id IS NULL)
     OR (current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING') AND custody = 'DISTRIBUTOR' AND current_distributor_id IS NOT NULL)
     OR (current_status = 'DELIVERED' AND custody = 'CUSTOMER' AND current_distributor_id IS NOT NULL)
@@ -75,7 +75,7 @@ CREATE INDEX IF NOT EXISTS idx_parcels_status ON parcels(current_status);
 CREATE INDEX IF NOT EXISTS idx_parcels_dist ON parcels(current_distributor_id, current_status);
 
 CREATE TABLE IF NOT EXISTS assignments (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   parcel_id INTEGER NOT NULL REFERENCES parcels(id),
   distributor_id INTEGER NOT NULL REFERENCES distributors(id),
   assigned_by INTEGER NOT NULL REFERENCES users(id),
@@ -83,9 +83,10 @@ CREATE TABLE IF NOT EXISTS assignments (
 );
 CREATE INDEX IF NOT EXISTS idx_assign_dist ON assignments(distributor_id, assigned_at);
 CREATE INDEX IF NOT EXISTS idx_assign_parcel ON assignments(parcel_id);
+CREATE INDEX IF NOT EXISTS idx_assign_at ON assignments(assigned_at);
 
 CREATE TABLE IF NOT EXISTS parcel_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   parcel_id INTEGER NOT NULL REFERENCES parcels(id),
   assignment_id INTEGER REFERENCES assignments(id),
   event_type TEXT NOT NULL,
@@ -104,7 +105,7 @@ CREATE INDEX IF NOT EXISTS idx_events_dist ON parcel_events(distributor_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_ts ON parcel_events(timestamp);
 
 CREATE TABLE IF NOT EXISTS warehouse_receipts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   batch_id TEXT NOT NULL,
   parcel_id INTEGER NOT NULL REFERENCES parcels(id),
   assignment_id INTEGER REFERENCES assignments(id),
@@ -117,7 +118,7 @@ CREATE TABLE IF NOT EXISTS warehouse_receipts (
 CREATE INDEX IF NOT EXISTS idx_receipts_parcel ON warehouse_receipts(parcel_id);
 
 CREATE TABLE IF NOT EXISTS daily_closings (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   report_date TEXT NOT NULL UNIQUE,
   created_by INTEGER NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
@@ -126,7 +127,7 @@ CREATE TABLE IF NOT EXISTS daily_closings (
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   timestamp TEXT NOT NULL,
   user_id INTEGER,
   action TEXT NOT NULL,
@@ -134,20 +135,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ip TEXT
 );
 
-CREATE TRIGGER IF NOT EXISTS trg_parcel_transition
-BEFORE UPDATE OF current_status ON parcels
-WHEN NEW.current_status <> OLD.current_status
- AND NOT EXISTS (SELECT 1 FROM status_transitions WHERE from_status = OLD.current_status AND to_status = NEW.current_status)
-BEGIN SELECT RAISE(ABORT, 'illegal status transition'); END;
+CREATE OR REPLACE FUNCTION cp_check_transition() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM status_transitions WHERE from_status = OLD.current_status AND to_status = NEW.current_status) THEN
+    RAISE EXCEPTION 'illegal status transition % -> %', OLD.current_status, NEW.current_status;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_parcel_transition BEFORE UPDATE OF current_status ON parcels
+  FOR EACH ROW WHEN (NEW.current_status IS DISTINCT FROM OLD.current_status) EXECUTE FUNCTION cp_check_transition();
 
-CREATE TRIGGER IF NOT EXISTS trg_parcel_no_delete BEFORE DELETE ON parcels
-BEGIN SELECT RAISE(ABORT, 'parcels cannot be deleted'); END;
+CREATE OR REPLACE FUNCTION cp_parcel_no_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'parcels cannot be deleted'; END $$;
+CREATE OR REPLACE TRIGGER trg_parcel_no_delete BEFORE DELETE ON parcels FOR EACH ROW EXECUTE FUNCTION cp_parcel_no_delete();
+CREATE OR REPLACE TRIGGER trg_parcel_no_truncate BEFORE TRUNCATE ON parcels FOR EACH STATEMENT EXECUTE FUNCTION cp_parcel_no_delete();
 
-CREATE TRIGGER IF NOT EXISTS trg_parcel_tracking_immutable BEFORE UPDATE OF tracking_number ON parcels
-BEGIN SELECT RAISE(ABORT, 'tracking number is immutable'); END;
-${IMMUTABLE.map((t) => `
-CREATE TRIGGER IF NOT EXISTS trg_${t}_no_update BEFORE UPDATE ON ${t} BEGIN SELECT RAISE(ABORT, '${t} is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS trg_${t}_no_delete BEFORE DELETE ON ${t} BEGIN SELECT RAISE(ABORT, '${t} is immutable'); END;`).join('\n')}
+CREATE OR REPLACE FUNCTION cp_tracking_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'tracking number is immutable'; END $$;
+CREATE OR REPLACE TRIGGER trg_parcel_tracking_immutable BEFORE UPDATE OF tracking_number ON parcels
+  FOR EACH ROW WHEN (NEW.tracking_number IS DISTINCT FROM OLD.tracking_number) EXECUTE FUNCTION cp_tracking_immutable();
+
+CREATE OR REPLACE FUNCTION cp_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION '% is immutable', TG_TABLE_NAME; END $$;
+${IMMUTABLE.map((t) => `CREATE OR REPLACE TRIGGER trg_${t}_immutable BEFORE UPDATE OR DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION cp_immutable();
+CREATE OR REPLACE TRIGGER trg_${t}_no_truncate BEFORE TRUNCATE ON ${t} FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable();`).join('\n')}
 `;
 
 module.exports = { SCHEMA, TRANSITIONS, STATUS_LIST };

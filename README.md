@@ -6,30 +6,43 @@ An Arabic (RTL), mobile-first PWA for one warehouse and several delivery distrib
 
 | Part | Choice | Why |
 |---|---|---|
-| Server | Node.js ≥ 22.5 + Express 4 | Only two runtime dependencies (`express`, `html5-qrcode`) |
-| Database | SQLite (built-in `node:sqlite`), WAL mode | One file, real transactions, constraints and triggers, no separate DB server |
+| Server | Node.js ≥ 20 + Express 4 | Small dependency set (`express`, `pg`, `@electric-sql/pglite`, `html5-qrcode`) |
+| Database | PostgreSQL: Neon in production (`DATABASE_URL`), embedded PGlite locally and in tests | Real transactions, row locks, constraints and triggers; same SQL everywhere |
 | Realtime | Server-Sent Events (`/api/stream`) | Pushes changes to every open phone; reconnects automatically |
 | Frontend | Plain ES modules, no build step | Installable PWA, works on any Android Chrome |
 | Scanner | `html5-qrcode` 2.3.8 (ZXing), using the native `BarcodeDetector` when the phone has one | Rear camera, continuous scanning, flashlight |
 
-## Run
+## Deploy for free (Render + Neon + GitHub)
+
+1. **Neon (database).** Sign in at [neon.tech](https://neon.tech) with GitHub → *Create project* (region **Europe (Frankfurt)**) → *Connect* → copy the connection string (`postgresql://…?sslmode=require`).
+2. **Render (server).** Sign in at [render.com](https://render.com) with GitHub → *New* → *Blueprint* → choose this repository. Render reads `render.yaml` and asks for:
+   - `DATABASE_URL`: paste the Neon string.
+   - `ADMIN_PASSWORD`: choose the admin password (8+ characters). The admin username is `admin`.
+3. Wait for the deploy, then open `https://chemsou-prime.onrender.com` (Render shows the exact address). Every push to `main` redeploys automatically. Data is never touched by redeploys.
+4. **Distributor passwords.** They are printed once in the Render *Logs* on first start. Or log in as admin → الموزعون → choose a distributor → *إعادة تعيين كلمة المرور*.
+5. **Android APK.** GitHub → *Actions* → **Build Android APK** → *Run workflow* (enter the Render address if it differs) → when finished, open *Releases* and download `chemsou-prime-N.apk` on the phone. Android asks once to allow installing from this source.
+
+Free-tier limits:
+- **Render** sleeps after 15 minutes without traffic, and the first request after that takes about 1 minute. Nothing is lost when it sleeps, because the data lives in Neon.
+- **Neon free** gives 0.5 GB of storage.
+- **The APK is debug-signed.** If you install a newer APK build, uninstall the old app first. You rarely need to, because the app loads the live server, so server updates reach phones automatically.
+
+## Run locally
 
 ```bash
 npm install
-npm start            # http://localhost:3000
+npm start            # http://localhost:3000, data in ./data/pg (embedded PGlite) unless DATABASE_URL is set
 ```
 
-On first start the server creates the admin account and the four distributor accounts (هشام `hisham`, شمسو `shamsou`, أيوب `ayoub`, عبد الإله `abdelilah`). It **prints their temporary passwords once** in the console. Every account must change its password at first login. To choose the admin credentials yourself, set `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
+On first start the server creates the admin account and the four distributor accounts (هشام `hisham`, شمسو `shamsou`, أيوب `ayoub`, عبد الإله `abdelilah`). It **prints their temporary passwords once** in the console. Every account must change its password at first login. `ADMIN_USERNAME` / `ADMIN_PASSWORD` choose the admin credentials.
 
-Environment variables: `PORT` (3000), `DATA_DIR` (`./data`), `TIMEZONE` (`Africa/Algiers`; changeable later in الإعدادات), `COOKIE_SECURE=1` (set this behind HTTPS).
-
-Docker: `docker build -t chemsou . && docker run -p 3000:3000 -v chemsou-data:/data -e COOKIE_SECURE=1 chemsou`
+Environment variables: `DATABASE_URL` (Postgres; omit for embedded PGlite), `PORT` (3000), `DATA_DIR` (`./data`), `TIMEZONE` (`Africa/Algiers`; changeable in الإعدادات), `COOKIE_SECURE=1` (set automatically on Render).
 
 ### ⚠️ HTTPS is mandatory for the camera on phones
 
-Android Chrome only allows camera access on `https://` (or on `localhost`). Deploy behind a TLS reverse proxy (Caddy, Nginx + Let's Encrypt, Cloudflare Tunnel…). Then open the site on the phone and choose **⋮ → Add to Home screen / Install app**.
+Android Chrome only allows camera access on `https://` (or `localhost`). Render provides HTTPS automatically.
 
-Backup: copy `data/chemsou.db` (or use `sqlite3 data/chemsou.db ".backup backup.db"` while the server is running).
+Backup: in Neon, use *Branches* / point-in-time restore, or run `pg_dump "$DATABASE_URL" > backup.sql`.
 
 ## Status model
 
@@ -57,7 +70,7 @@ Allowed transitions are stored in the `status_transitions` table, and a trigger 
 - Write requests must be `application/json` (CSRF defence). Strict Content-Security-Policy. All UI text is set via `textContent`, so there is no `innerHTML` injection path.
 - Deactivating a distributor or resetting their password ends their sessions immediately.
 
-> The original spec mentions "row-level security". SQLite has no RLS, so the equivalent is enforced in the single server-side data layer (`server/core.js`), which is the only code that touches the database. The browser never talks to the database directly.
+> Permission checks live in the single server-side data layer (`server/core.js`), which is the only code that talks to the database. The browser never connects to the database, and the database credentials exist only on the server. Every write runs in one transaction and locks the parcel row (`SELECT … FOR UPDATE`), so two phones acting on the same parcel at the same moment cannot both succeed.
 
 ## Offline behaviour (distributor phones)
 
@@ -69,11 +82,11 @@ Allowed transitions are stored in the `status_transitions` table, and a trigger 
 ## Tests
 
 ```bash
-npm test                 # 18 tests: full 200-parcel scenario, permissions, DB integrity, HTTP security, SSE scoping
+npm test                 # 20 tests: full 200-parcel scenario, permissions, DB integrity, concurrency, HTTP security, SSE scoping, pg driver
 CHROME_PATH=/path/to/chrome npm run test:e2e   # 27 real-browser checks (below)
 ```
 
-The browser test starts the real server with the 200-parcel demo data. It feeds **real Code 128 barcode video** to Chromium's camera through `--use-file-for-fake-video-capture`, so the full camera → decoder → API pipeline runs. It checks: continuous admin scanning with no duplicate assignments, distributor scan of an own parcel vs another distributor's parcel, the three action buttons, delivery, the offline queue and sync, RECEIVER, the reconciled daily report, RTL, and access control. Demo data only: `DATA_DIR=/tmp/demo npm run seed:demo` (refuses to overwrite an existing DB).
+The browser test starts the real server with the 200-parcel demo data. It feeds **real Code 128 barcode video** to Chromium's camera through `--use-file-for-fake-video-capture`, so the full camera → decoder → API pipeline runs. It checks: continuous admin scanning with no duplicate assignments, distributor scan of an own parcel vs another distributor's parcel, the three action buttons, delivery, the offline queue and sync, RECEIVER, the reconciled daily report, RTL, and access control. Demo data only: `DATA_DIR=/tmp/demo npm run seed:demo` (local PGlite; refuses to overwrite an existing DB).
 
 ### Not verifiable in the build environment — test on a real phone
 
