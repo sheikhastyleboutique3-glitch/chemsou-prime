@@ -28,7 +28,10 @@ jobs:
     env:
       SERVER_URL: ${{ github.event.inputs.server_url }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch SHA-256 repositories (this repo uses them); plain git clone detects the format.
+      - name: Checkout (SHA-256 repository)
+        working-directory: .
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
 
       - uses: actions/setup-node@v4
         with:
