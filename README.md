@@ -47,7 +47,7 @@ Backup: in Neon, use *Branches* / point-in-time restore, or run `pg_dump "$DATAB
 ## Daily workflow
 
 1. **Open the day's session** (home screen → «فتح جلسة اليوم»). Warehouse intake, assignment and RECEIVER need an open session. Distributors are never blocked.
-2. **إدخال للمستودع:** scan every parcel that arrives (camera, Bluetooth scanner, manual entry or paste). Only parcels taken in can be assigned.
+2. **إدخال للمستودع:** scan every parcel that arrives (camera, Bluetooth scanner, manual entry or paste). By default only parcels taken in can be assigned. On the assignment page, «⚡ إدخال وتوزيع مباشر» takes a new parcel in and assigns it in one scan; when it comes back, RECEIVER puts it into warehouse stock.
 3. **توزيع:** choose a distributor and scan.
 4. **Distributors** see their own parcels with status filters. They can act on one parcel, or select several (select all, scan, or manual entry), see how many are selected, and apply «تم التوصيل / تم الإلغاء / مرتجع» to all of them.
 5. **RECEIVER:** scan physically returned parcels.

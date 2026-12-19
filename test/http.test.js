@@ -155,3 +155,26 @@ test('HTTP: version endpoint for auto-update is public and carries no data', asy
     assert.equal(r.headers.get('cache-control'), 'no-store');
   } finally { server.close(); }
 });
+
+test('HTTP: direct mode registers and assigns in one step; default refuses parcels not taken in', async () => {
+  const s = await boot();
+  try {
+    const a = s.client(); await a.login('admin', 'Admin-Pass-123');
+    const refused = await a.call('POST', '/api/admin/assign', { distributorId: s.dist.ayoub.id, trackingNumbers: ['DIRECT-001'] });
+    assert.equal(refused.json.results[0].result, 'NOT_IN_WAREHOUSE');
+    const forged = await a.call('POST', '/api/admin/assign', { distributorId: s.dist.ayoub.id, trackingNumbers: ['DIRECT-001'], autoRegister: true });
+    assert.equal(forged.json.results[0].result, 'NOT_IN_WAREHOUSE', 'only the explicit direct flag enables it');
+    const ok = await a.call('POST', '/api/admin/assign', { distributorId: s.dist.ayoub.id, trackingNumbers: ['DIRECT-001'], direct: true });
+    assert.deepEqual([ok.json.results[0].result, ok.json.results[0].newlyRegistered], ['ASSIGNED', true]);
+    const det = (await a.call('GET', '/api/admin/parcels/DIRECT-001')).json;
+    assert.deepEqual(det.events.map((e) => e.type), ['REGISTERED', 'ASSIGNED']);
+    // distributor brings it back undelivered -> RECEIVER puts it into warehouse stock
+    const ay = s.client(); await ay.login('ayoub', 'ayoub-pass-1234');
+    await ay.call('POST', '/api/my/parcels/DIRECT-001/action', { action: 'RETURNED' });
+    assert.equal((await a.call('POST', '/api/admin/receive/commit', { items: [{ tracking: 'DIRECT-001' }] })).json.received, 1);
+    const back = (await a.call('GET', '/api/admin/parcels/DIRECT-001')).json;
+    assert.deepEqual([back.status, back.custody], ['RETURNED_TO_WAREHOUSE', 'WAREHOUSE']);
+    const z = (await a.call('GET', `/api/admin/sessions/${(await a.call('GET', '/api/admin/session')).json.session.id}`)).json.z;
+    assert.equal(z.reconciled, true);
+  } finally { s.close(); }
+});

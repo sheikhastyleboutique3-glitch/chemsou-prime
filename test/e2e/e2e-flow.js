@@ -69,6 +69,18 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
     await hidScan(page, 'NEW-STOCK-1');
     check('parcel taken in is assigned', (await api('GET', '/api/admin/parcels/NEW-STOCK-1')).responsible === 'شمسو');
 
+    // ---- direct mode: take in + assign in one step, then RECEIVER returns it to stock ----
+    await page.click('.chip:has-text("إدخال وتوزيع مباشر")');
+    await hidScan(page, 'DIRECT-777');
+    const dd = await api('GET', '/api/admin/parcels/DIRECT-777');
+    check('direct mode: unknown parcel is taken in and assigned to شمسو in one scan', dd.responsible === 'شمسو' && dd.events.map((e) => e.type).join() === 'REGISTERED,ASSIGNED');
+    check('direct mode is labelled in the session log', (await page.locator('.list-item:has-text("DIRECT-777")').textContent()).includes('مباشرة'));
+    await page.click('.chip:has-text("من المستودع فقط")');
+    await page.click('.bottom-nav a[data-href="#/receiver"]'); await page.waitForSelector('h2:has-text("RECEIVER")');
+    await hidScan(page, 'DIRECT-777');
+    await page.click('button:has-text("تأكيد الجلسة واستلام الطرود")'); await confirm(page); await page.waitForSelector('text=تم استلام 1 طرد'); await page.click('.sheet button:has-text("حسناً")');
+    check('scanning it in RECEIVER puts it into warehouse stock', (await api('GET', '/api/admin/parcels/DIRECT-777')).status === 'RETURNED_TO_WAREHOUSE');
+
     // ---- filters ----
     await page.click('.bottom-nav a[data-href="#/search"]'); await page.waitForSelector('h3:has-text("بحث متقدم")');
     await page.click('.filters .chip:has-text("موجود في المستودع")');
@@ -87,7 +99,7 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
     // ---- provisional Z report for the open session ----
     await page.click('.bottom-nav a[data-href="#/"]'); await page.click('.session-banner a:has-text("تقرير مؤقت")'); await page.waitForSelector('h2:has-text("Z-0002")');
     const pz = (await page.textContent('main')).replace(/\s+/g, '');
-    check('provisional Z-0002: 4 taken in, 1 assigned, reconciled', /إدخالللمستودع4/.test(pz) && /إسنادللموزعين1/.test(pz) && /الأرقاممتطابقة/.test(pz));
+    check('provisional Z-0002: 5 taken in (incl. direct), 2 assigned, 1 received, reconciled', /إدخالللمستودع5/.test(pz) && /إسنادللموزعين2/.test(pz) && /استلامبالمستودع\(RECEIVER\)1/.test(pz) && /الأرقاممتطابقة/.test(pz));
     await page.click('.bottom-nav a[data-href="#/reports"]'); await page.waitForSelector('.list-item:has-text("Z-0001")');
     check('reports page lists Z-0001 (reconciled) and Z-0002 (open)', (await page.locator('.list-item:has-text("Z-0001"):has-text("مطابق")').count()) === 1 && (await page.locator('.list-item:has-text("Z-0002"):has-text("مفتوحة")').count()) === 1);
 

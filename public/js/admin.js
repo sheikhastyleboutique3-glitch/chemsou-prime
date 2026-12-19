@@ -106,7 +106,7 @@ export async function assignView(root) {
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
   const distName = () => active.find((d) => d.id === selected)?.name || '—';
   const paintCounters = () => counters.forEach((el) => { clear(el).append(h('div', null, 'الموزع: ', h('strong', null, distName())), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُسند', S.assigned, 'good'), stat('مكرر', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))); });
-  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? 'أُسند' : r.result)),
+  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? (r.newlyRegistered ? 'أُدخل وأُسند مباشرة' : 'أُسند') : r.result)),
     r.result === 'ASSIGNED' ? h('button', { class: 'btn small', onClick: async () => { try { await post('/api/admin/unassign', { tracking: r.tracking }); r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; paintCounters(); paintLog(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تراجع') : null)));
   const paintChips = () => clear(chipBox).append(...active.map((d) => h('button', { class: `chip ${d.id === selected ? 'on' : ''}`, onClick: () => { selected = d.id; sessionStorage.setItem('cp_assign_dist', d.id); paintChips(); paintCounters(); } }, d.name)));
   const needDist = () => { if (!selected) { toast('اختر الموزع أولاً', 'warn'); return false; } return true; };
@@ -114,10 +114,10 @@ export async function assignView(root) {
   async function assignOne(code) {
     S.scanned++;
     try {
-      const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: [code] });
+      const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: [code], direct: direct() });
       const it = r.results[0]; S.log.unshift(it);
       let kind = 'err', msg = it.message || '';
-      if (it.result === 'ASSIGNED') { S.assigned++; kind = 'ok'; msg = `أُسند إلى ${distName()}`; } else if (it.result === 'DUPLICATE') { S.duplicates++; kind = 'dup'; msg = it.message || 'مكرر'; } else S.errors++;
+      if (it.result === 'ASSIGNED') { S.assigned++; kind = 'ok'; msg = it.newlyRegistered ? `أُدخل وأُسند مباشرة إلى ${distName()}` : `أُسند إلى ${distName()}`; } else if (it.result === 'DUPLICATE') { S.duplicates++; kind = 'dup'; msg = it.message || 'مكرر'; } else S.errors++;
       paintCounters(); paintLog(); return { kind, message: msg };
     } catch (e) { S.errors++; S.log.unshift({ tracking: code, result: 'ERROR', message: errMsg(e) }); paintCounters(); paintLog(); return { kind: 'err', message: errMsg(e) }; }
   }
@@ -127,14 +127,24 @@ export async function assignView(root) {
   const preview = h('div');
   const parsePaste = () => toLatinTracking(paste.value).split(/[\s,;]+/).filter(Boolean);
 
+  // Direct mode: a parcel that was never taken into the warehouse is registered and assigned in one step
+  // (history records both). When the distributor brings it back, RECEIVER puts it into warehouse stock.
+  const direct = () => localStorage.getItem('cp_direct_assign') === '1';
+  const modeBox = h('div');
+  const paintMode = () => clear(modeBox).append(h('div', { class: 'chips' },
+    h('button', { class: `chip ${direct() ? '' : 'on'}`, onClick: () => { localStorage.removeItem('cp_direct_assign'); paintMode(); } }, '📥 من المستودع فقط'),
+    h('button', { class: `chip ${direct() ? 'on' : ''}`, onClick: () => { localStorage.setItem('cp_direct_assign', '1'); paintMode(); } }, '⚡ إدخال وتوزيع مباشر')),
+    h('div', { class: 'notice' }, direct() ? 'التوزيع المباشر: الطرد غير المُدخل يُسجَّل ويُسند للموزع مباشرة. عند رجوعه امسحه في RECEIVER فيدخل المستودع.'
+      : h('span', null, 'يمكن توزيع الطرود المُدخلة للمستودع فقط. ', h('a', { href: '#/stockin' }, '← إدخال للمستودع'))));
+  paintMode();
   const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
-  root.append(h('h2', null, 'توزيع الطرود'), banner, h('div', { class: 'notice' }, 'يمكن توزيع الطرود المُدخلة للمستودع فقط. ', h('a', { href: '#/stockin' }, '← إدخال للمستودع')), h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
+  root.append(h('h2', null, 'توزيع الطرود'), banner, modeBox, h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { if (!needDist()) return; await openScanner({ title: `إسناد إلى ${distName()}`, continuous: true, extra: mkCounters(), onCode: assignOne }); paintCounters(); toast(`انتهت الجلسة: أُسند ${S.assigned} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
     h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!needDist() || !v) return; const r = await assignOne(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
     h('h3', null, 'لصق قائمة'), paste,
     h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn', onClick: async () => { if (!needDist()) return; const list = parsePaste(); if (!list.length) return;
-        try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة')),
+        try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true, direct: direct() }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة')),
     preview, h('h3', null, 'سجل الجلسة'), logBox,
     h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'),
@@ -144,7 +154,7 @@ export async function assignView(root) {
     const bad = r.results.filter((x) => x.result !== 'WILL_ASSIGN');
     clear(preview).append(h('div', { class: 'card' }, h('strong', null, `سيتم إسناد ${r.assigned} من ${list.length} إلى ${r.distributorName}`), h('div', { class: 'muted' }, `مكرر: ${r.duplicates} · أخطاء: ${r.errors}`),
       bad.length ? h('div', { class: 'list' }, bad.map((x) => h('div', { class: 'list-item' }, mono(x.tracking), h('span', { class: 'muted' }, x.message || x.result)))) : null,
-      h('button', { class: 'btn primary', disabled: r.assigned === 0, onClick: async () => { try { const f = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list }); S.scanned += f.scanned; S.assigned += f.assigned; S.duplicates += f.duplicates; S.errors += f.errors; S.log.unshift(...f.results.reverse()); paintCounters(); paintLog(); clear(preview); paste.value = ''; toast(`أُسند ${f.assigned} طرد إلى ${f.distributorName}`, 'ok'); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تأكيد الإسناد')));
+      h('button', { class: 'btn primary', disabled: r.assigned === 0, onClick: async () => { try { const f = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, direct: direct() }); S.scanned += f.scanned; S.assigned += f.assigned; S.duplicates += f.duplicates; S.errors += f.errors; S.log.unshift(...f.results.reverse()); paintCounters(); paintLog(); clear(preview); paste.value = ''; toast(`أُسند ${f.assigned} طرد إلى ${f.distributorName}`, 'ok'); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تأكيد الإسناد')));
   }
   paintChips(); paintCounters(); paintLog();
   // Bluetooth/USB scanner: each scan is assigned immediately, same as the camera
