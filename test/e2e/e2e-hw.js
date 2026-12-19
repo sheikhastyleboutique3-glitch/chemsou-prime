@@ -128,9 +128,26 @@ async function hidScan(page, text, layout = 'us') {
     const ap = await apkCtx.newPage(); await ap.goto(BASE + '/');
     await ap.waitForSelector('.update-banner', { timeout: 20000 }).catch(() => {});
     const bannerText = (await ap.locator('.update-banner').textContent().catch(() => '')) || '';
-    const href = await ap.locator('.update-banner a').getAttribute('href').catch(() => null);
-    check('APK build 1 is told a newer APK exists, with a GitHub download link', /إصدار جديد/.test(bannerText) && /github\.com\/.+\/releases\/download\/apk-\d+\/.+\.apk$/.test(href || ''), href || bannerText);
+    const latestApk = (await (await fetch(BASE + '/api/version')).json()).apk;
+    check('APK build 1 is told a newer APK exists (banner with update button, GitHub release link known)', /إصدار جديد/.test(bannerText) && /تحديث/.test(bannerText) && /github\.com\/.+\/releases\/download\/apk-\d+\/.+\.apk$/.test(latestApk?.url || ''), latestApk?.url || bannerText);
     await ap.screenshot({ path: path.join(SHOTS, 'hw-02-apk-update.png') });
+    // in-app update through the native ApkUpdater plugin (simulated): permission first, then download + installer
+    await ap.evaluate(() => {
+      window.__calls = []; let allowed = false; let listener = null;
+      window.Capacitor = { isNativePlatform: () => true, Plugins: { ApkUpdater: {
+        info: async () => { window.__calls.push('info'); return { canInstall: allowed, versionCode: 1 }; },
+        openInstallPermission: async () => { window.__calls.push('permission'); allowed = true; },
+        addListener: async (n, cb) => { listener = cb; return { remove() {} }; },
+        downloadAndInstall: async ({ url }) => { window.__calls.push('download:' + url); for (const p of [10, 55, 100]) { listener?.({ percent: p }); await new Promise((r) => setTimeout(r, 100)); } },
+      } } };
+    });
+    await ap.click('.update-banner button:has-text("تحديث")'); await sleep(500);
+    check('in-app update asks for the "install apps" permission the first time', JSON.stringify(await ap.evaluate(() => window.__calls)) === '["info","permission"]');
+    await ap.click('.update-banner button:has-text("تحديث")'); await sleep(1200);
+    const calls = await ap.evaluate(() => window.__calls);
+    check('second tap downloads the APK from GitHub Releases and opens the installer, with progress', calls.some((c) => /^download:https:\/\/github\.com\/.+\/releases\/download\/apk-\d+\/.+\.apk$/.test(c)) && /اكتمل التحميل|100%/.test(await ap.textContent('body')), calls.join(' '));
+    // version card in «حسابي» area (logged out here, so render the card on the login page is not possible): check through settings as admin below
+
     const ap2 = await (await browser.newContext({ userAgent: 'Mozilla/5.0 ChemsouPrimeApk/99999' })).newPage(); await ap2.goto(BASE + '/'); await sleep(4000);
     check('up-to-date APK shows no update banner', (await ap2.locator('.update-banner').count()) === 0);
 
@@ -142,6 +159,7 @@ async function hidScan(page, text, layout = 'us') {
     await hidScan(dp, '000000000031');
     check("distributor: HID scan of another distributor's parcel is refused", dp.url().endsWith('#/p/000000000005') && (await dp.locator('.toast:has-text("غير مسند إليك")').count()) >= 1);
     await dp.click('.bottom-nav a[data-href="#/account"]'); await dp.waitForSelector('text=اختبار قارئ البلوتوث');
+    check('account page shows the version card (website, server version)', /الإصدار والتحديثات/.test(await dp.textContent('main')) && /الموقع \(المتصفح\)/.test(await dp.textContent('main')));
     await hidScan(dp, 'TEST-0042');
     check('scanner test card shows the scanned code', (await dp.locator('.card .big-tn').textContent()) === 'TEST-0042');
 

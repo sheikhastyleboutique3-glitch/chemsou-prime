@@ -128,6 +128,7 @@ html[data-theme="dark"] .notice.warn { background: #3b2e0a; color: #fde68a; } ht
 .bulk-review { max-height: 34vh; overflow: auto; }
 
 /* update banner */
+.progress { height: 12px; background: var(--chip); border-radius: 99px; overflow: hidden; } .progress-fill { height: 100%; background: var(--primary); transition: width .2s; }
 .update-banner { position: fixed; inset-inline: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); z-index: 70; background: var(--primary); color: var(--primary-t); border-radius: 14px; padding: 10px 14px; display: flex; gap: 10px; align-items: center; justify-content: space-between; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .update-banner .btn { background: var(--card); color: var(--text); }
 

@@ -1,0 +1,9 @@
+{
+  "name": "chemsou-apk-updater",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Downloads a new Chemsou Prime APK from GitHub Releases and opens the Android installer",
+  "main": "index.js",
+  "capacitor": { "android": { "src": "android" } },
+  "peerDependencies": { "@capacitor/core": ">=7" }
+}

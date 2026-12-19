@@ -1,4 +1,4 @@
-node_modules
-android
-www
-capacitor.config.json
+/node_modules
+/android
+/www
+/capacitor.config.json
