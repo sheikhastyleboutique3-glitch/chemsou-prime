@@ -5,6 +5,8 @@ import * as A from './admin.js';
 import { labelsView } from './labels.js';
 import { resetScanHandlers } from './hid.js';
 import { startUpdateChecks, checkForUpdate } from './update.js';
+import { stockinView } from './stockin.js';
+import { zReportView } from './session.js';
 
 const app = $('#app');
 let view = null; // current view handle {refresh, dispose}
@@ -50,7 +52,7 @@ setUnauthorizedHandler(() => { if (state.user) { state.user = null; stopRealtime
 
 // ---------------- shell ----------------
 const NAV = {
-  ADMIN: [['🏠', 'الرئيسية', '#/'], ['👥', 'الموزعون', '#/distributors'], ['📦', 'توزيع', '#/assign'], ['📥', 'RECEIVER', '#/receiver'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
+  ADMIN: [['🏠', 'الرئيسية', '#/'], ['📥', 'إدخال', '#/stockin'], ['📦', 'توزيع', '#/assign'], ['↩️', 'RECEIVER', '#/receiver'], ['👥', 'الموزعون', '#/distributors'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
   DISTRIBUTOR: [['📦', 'طرودي', '#/'], ['📷', 'سكان الباركود', '#/scan'], ['🧾', 'سجل العمليات', '#/history'], ['👤', 'حسابي', '#/account']],
 };
 let main, banner;
@@ -74,7 +76,7 @@ onConnectivity(paintBanner); onQueueChange(paintBanner);
 // ---------------- router ----------------
 const ROUTES = {
   ADMIN: [[/^$/, A.homeView], [/^distributors$/, A.distributorsView], [/^distributor\/(\d+)$/, A.distributorView], [/^assign$/, A.assignView], [/^receiver$/, A.receiverView],
-    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView]],
+    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView]],
   DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView]],
 };
 async function accountView(root) {

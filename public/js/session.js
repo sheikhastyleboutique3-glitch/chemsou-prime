@@ -1,0 +1,70 @@
+import { h, clear, toast, fmt, confirmBox, download, STATUS } from './util.js';
+import { get, post, NetError } from './api.js';
+
+// Daily work session (Z report). The admin opens one session per working day; warehouse intake, assignment and
+// RECEIVER require it. Closing produces a permanent, numbered Z report.
+
+const zNo = (n) => `Z-${String(n).padStart(4, '0')}`;
+const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم' : e.message);
+
+export async function openSessionFlow() {
+  if (!(await confirmBox('فتح جلسة اليوم', 'سيتم تسجيل المخزون الحالي كرصيد افتتاحي للجلسة.', 'فتح الجلسة'))) return null;
+  try { const s = await post('/api/admin/session/open'); toast(`تم فتح الجلسة ${zNo(s.number)}`, 'ok'); return s; } catch (e) { toast(errMsg(e), 'err'); return null; }
+}
+export async function closeSessionFlow(s) {
+  if (!(await confirmBox(`إغلاق الجلسة ${zNo(s.number)}`, 'سيتم إصدار تقرير Z نهائي لا يمكن تعديله. لن يمكن إدخال أو توزيع أو استلام طرود حتى تفتح جلسة جديدة.', 'إغلاق وإصدار تقرير Z'))) return;
+  try { const r = await post('/api/admin/session/close'); toast(`تم إغلاق ${zNo(r.number)}`, 'ok'); location.hash = `#/z/${r.id}`; } catch (e) { toast(errMsg(e), 'err'); }
+}
+
+/** Banner for the admin home screen (and a compact version for operation pages). */
+export async function sessionBanner({ compact = false, onChange } = {}) {
+  const { session: s } = await get('/api/admin/session');
+  if (!s) {
+    return h('div', { class: 'session-banner closed' }, h('div', null, h('strong', null, 'لا توجد جلسة مفتوحة'), h('div', { class: 'small' }, 'افتح جلسة اليوم لتتمكن من إدخال الطرود وتوزيعها واستلام المرتجعات.')),
+      h('button', { class: 'btn primary', onClick: async () => { if (await openSessionFlow()) onChange?.(); } }, '▶ فتح جلسة اليوم'));
+  }
+  const stale = s.businessDate !== (await get('/api/admin/reports')).today;
+  return h('div', { class: `session-banner open ${stale ? 'stale' : ''}` },
+    h('div', null, h('strong', null, `الجلسة ${zNo(s.number)} مفتوحة`), h('div', { class: 'small' }, `منذ ${fmt(s.openedAt)} — ${s.openedBy}`),
+      stale ? h('div', { class: 'small' }, '⚠️ هذه الجلسة من يوم سابق. أغلقها وافتح جلسة اليوم.') : null),
+    compact ? null : h('div', { class: 'row gap' }, h('a', { class: 'btn', href: `#/z/${s.id}` }, 'تقرير مؤقت'), h('button', { class: 'btn bad', onClick: () => closeSessionFlow(s) }, '■ إغلاق الجلسة')));
+}
+
+export async function sessionsListView(root) {
+  const { sessions } = await get('/api/admin/sessions');
+  root.append(h('div', { class: 'list' }, sessions.length ? sessions.map((s) => h('a', { class: 'list-item', href: `#/z/${s.id}` },
+    h('strong', { class: 'mono' }, zNo(s.number)), h('span', null, s.businessDate),
+    h('span', { class: 'muted small' }, `${fmt(s.openedAt)} ← ${s.closedAt ? fmt(s.closedAt) : 'مفتوحة'}`),
+    s.open ? h('span', { class: 'badge st-assigned' }, 'مفتوحة') : h('span', { class: `badge ${s.reconciled ? 'st-delivered' : 'st-unacc'}` }, s.reconciled ? 'مطابق ✓' : 'غير مطابق'))) : h('p', { class: 'muted center' }, 'لا توجد جلسات بعد')));
+}
+
+export async function zReportView(root, id) {
+  const s = await get(`/api/admin/sessions/${id}`); const z = s.z;
+  const tbl = (head, rows, cls = '') => h('div', { class: 'tbl-wrap' }, h('table', { class: `tbl ${cls}` }, h('thead', null, h('tr', null, head.map((x) => h('th', null, x)))), h('tbody', null, rows)));
+  const M = [['registered', 'إدخال للمستودع'], ['assigned', 'إسناد للموزعين'], ['unassigned', 'تراجع عن إسناد'], ['delivered', 'تم التوصيل'], ['cancelled', 'تم الإلغاء'],
+    ['returnsDeclared', 'مرتجع معلن'], ['received', 'استلام بالمستودع (RECEIVER)'], ['markedUnaccounted', 'تحديد غير محسوم'], ['resolved', 'معالجة غير محسوم']];
+  const I = [['total', 'إجمالي الطرود'], ['warehouse', 'في المستودع'], ['withDistributors', 'مع الموزعين'], ['delivered', 'تم التوصيل (تراكمي)'], ['unaccounted', 'غير محسوم']];
+  const byDist = {}; for (const o of z.outstanding) (byDist[o.distributor] = byDist[o.distributor] || []).push(o);
+  root.append(
+    h('div', { class: 'z-head' }, h('h2', null, `تقرير ${zNo(z.number)}`), h('div', null, `يوم العمل: ${z.businessDate}`),
+      h('div', { class: 'muted' }, `فتح: ${fmt(z.openedAt, true)} — ${z.openedBy}`),
+      h('div', { class: 'muted' }, s.provisional ? 'الجلسة ما زالت مفتوحة — هذا تقرير مؤقت حتى الآن' : `إغلاق: ${fmt(z.closedAt, true)} — ${z.closedBy}`),
+      h('span', { class: `badge ${z.reconciled ? 'st-delivered' : 'st-unacc'}` }, z.reconciled ? 'الأرقام متطابقة ✓' : 'الأرقام غير متطابقة ✗')),
+    h('h3', null, 'حركات الجلسة'), tbl(['الحركة', 'العدد'], M.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.movements[k]))), 'report'),
+    h('h3', null, 'المخزون'), tbl(['', 'الافتتاح', 'الإغلاق'], I.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.opening[k]), h('td', null, z.closing[k]))), 'report'),
+    h('h3', null, 'حسب الموزع'),
+    z.perDistributor.length ? tbl(['الموزع', 'عهدة الافتتاح', 'أُسند', 'تم التوصيل', 'ملغى', 'مرتجع معلن', 'مستلم', 'عهدة الإغلاق', 'غير محسوم'],
+      z.perDistributor.map((d) => h('tr', null, [d.name, d.openingCustody, d.assigned, d.delivered, d.cancelled, d.returnsDeclared, d.received, d.closingCustody, d.unaccounted].map((v) => h('td', null, v))))
+        .concat([h('tr', { class: 'total' }, ['المجموع', ...['openingCustody', 'assigned', 'delivered', 'cancelled', 'returnsDeclared', 'received', 'closingCustody', 'unaccounted'].map((k) => z.perDistributor.reduce((a, d) => a + d[k], 0))].map((v) => h('td', null, v)))]), 'report')
+      : h('p', { class: 'muted' }, 'لا توجد حركة للموزعين'),
+    h('details', { class: 'card' }, h('summary', null, 'المطابقة حسب الحالة (افتتاح + داخل − خارج = إغلاق)'),
+      tbl(['الحالة', 'افتتاح', 'داخل', 'خارج', 'إغلاق', ''], Object.entries(z.flow).map(([st, f]) => h('tr', null, h('td', null, STATUS[st]?.[0] || st), h('td', null, f.opening), h('td', null, f.in), h('td', null, f.out), h('td', null, f.closing), h('td', null, f.ok ? '✓' : '✗'))), 'report')),
+    h('h3', null, `الطرود المتبقية عند ${s.provisional ? 'هذه اللحظة' : 'الإغلاق'} (${z.outstanding.length})`),
+    ...Object.entries(byDist).map(([name, list]) => h('details', { class: 'card' }, h('summary', null, `${name}: ${list.length}`),
+      h('div', { class: 'list' }, list.map((o) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(o.tracking)}` }, h('span', { class: 'mono' }, o.tracking), h('span', { class: 'small' }, STATUS[o.status]?.[0])))))),
+    h('div', { class: 'row gap wrap noprint' },
+      h('button', { class: 'btn', onClick: async () => { const r = await fetch(`/api/admin/sessions/${id}/csv`, { credentials: 'same-origin' }); download(`${zNo(z.number)}.csv`, await r.text()); } }, '⬇ CSV'),
+      h('button', { class: 'btn', onClick: () => window.print() }, '🖨 PDF / طباعة'),
+      s.provisional ? h('button', { class: 'btn bad', onClick: () => closeSessionFlow(s) }, '■ إغلاق الجلسة وإصدار التقرير النهائي') : null,
+      h('a', { class: 'btn', href: '#/reports' }, 'كل الجلسات')));
+}

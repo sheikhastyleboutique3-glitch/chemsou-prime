@@ -14,7 +14,7 @@ export const ACTS = {
 };
 const selectable = (st) => st === 'ASSIGNED' || st === 'CANCELLED';
 
-export const bulk = { on: false, sel: new Map() }; // tracking -> status
+export const bulk = { on: false, sel: new Map(), filter: '' }; // tracking -> status
 try { const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (s) { bulk.on = !!s.on; bulk.sel = new Map(s.sel); } } catch { /* ignore */ }
 const listeners = new Set();
 export const onBulkChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -49,9 +49,15 @@ export async function scanToSelect() {
 }
 
 /** The "my parcels" section with multi-select controls. */
-export function bulkSection(parcels, reload) {
+const FILTERS = [['', 'الكل'], ['ASSIGNED', 'لم يُحدَّث'], ['CANCELLED', 'ملغى'], ['RETURN_PENDING', 'مرتجع بانتظار المستودع'], ['UNACCOUNTED', 'غير محسوم']];
+export function bulkSection(allParcels, reload) {
   const wrap = h('div');
   const paint = () => {
+    const parcels = bulk.filter ? allParcels.filter((p) => p.status === bulk.filter) : allParcels;
+    const filterChips = h('div', { class: 'chips' }, FILTERS.map(([v, l]) => {
+      const n = v ? allParcels.filter((p) => p.status === v).length : allParcels.length;
+      return h('button', { type: 'button', class: `chip ${bulk.filter === v ? 'on' : ''}`, onClick: () => { bulk.filter = v; changed(); } }, `${l} (${n})`);
+    }));
     const pickable = parcels.filter((p) => selectable(p.status) && !queued().some((q) => q.tracking === p.tracking));
     const manual = h('input', { class: 'input mono', placeholder: 'أدخل رقم التتبع يدوياً', dir: 'ltr', autocomplete: 'off' });
     const tools = bulk.on ? h('div', { class: 'bulk-tools' },
@@ -76,7 +82,7 @@ export function bulkSection(parcels, reload) {
     const n = bulk.sel.size;
     const bar = bulk.on && n ? h('div', { class: 'bulk-bar' }, h('strong', null, `تم اختيار ${n} طرد`),
       h('button', { class: 'btn primary', onClick: () => { if (n === 1) location.hash = `#/p/${encodeURIComponent([...bulk.sel.keys()][0])}`; else openBulkWindow(reload); } }, n === 1 ? 'فتح الطرد' : 'تنفيذ إجراء')) : null;
-    clear(wrap).append(h('div', { class: 'row between' }, h('h3', null, 'الطرود في عهدتي'), tools.tagName === 'BUTTON' ? tools : null), tools.tagName === 'BUTTON' ? null : tools, list, bar);
+    clear(wrap).append(h('div', { class: 'row between' }, h('h3', null, 'الطرود في عهدتي'), tools.tagName === 'BUTTON' ? tools : null), tools.tagName === 'BUTTON' ? null : tools, filterChips, list, bar);
   };
   paint();
   const off = onBulkChange(paint);

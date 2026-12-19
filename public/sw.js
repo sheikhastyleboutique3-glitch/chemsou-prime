@@ -1,6 +1,6 @@
 // App-shell cache so the PWA opens offline. API calls are never cached (data must come from the server).
-const V = 'cp-v3';
-const SHELL = ['/', '/style.css', '/vendor/html5-qrcode.min.js', '/js/app.js', '/js/api.js', '/js/util.js', '/js/scanner.js', '/js/dist.js', '/js/admin.js', '/js/hid.js', '/js/printer.js', '/js/labels.js', '/js/update.js', '/js/bulk.js', '/icons/icon.svg', '/manifest.webmanifest'];
+const V = 'cp-v4';
+const SHELL = ['/', '/style.css', '/vendor/html5-qrcode.min.js', '/js/app.js', '/js/api.js', '/js/util.js', '/js/scanner.js', '/js/dist.js', '/js/admin.js', '/js/hid.js', '/js/printer.js', '/js/labels.js', '/js/update.js', '/js/bulk.js', '/js/session.js', '/js/stockin.js', '/icons/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', (e) => {

@@ -46,7 +46,9 @@ html[data-theme="dark"] .btn.good, html[data-theme="dark"] .btn.warn, html[data-
 .btn:disabled { opacity: .45; } .scan-cta { min-height: 88px; font-size: 1.5rem; margin: 14px 0; }
 .input { width: 100%; min-height: 46px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; margin: 4px 0; }
 .input.small { min-height: 36px; padding: 6px 10px; }
-.row .input { margin: 0; }
+.row .input { margin: 0; flex: 1 1 0; min-width: 0; }
+.row > * { min-width: 0; }
+.main { overflow-x: clip; } /* nothing may widen the page: on phones that pushes the fixed bottom bar off-screen */
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .chip { border: 1px solid var(--line); background: var(--chip); color: var(--text); border-radius: 999px; padding: 8px 14px; font: inherit; cursor: pointer; }
 .chip.on { background: var(--primary); color: var(--primary-t); border-color: transparent; font-weight: 700; }
@@ -98,6 +100,15 @@ html[data-theme="dark"] .notice.warn { background: #3b2e0a; color: #fde68a; } ht
 .scanner-overlay .btn { background: #1f2937; color: #fff; border-color: #374151; } .scanner-overlay .btn.primary { background: var(--primary); color: var(--primary-t); }
 .scanner-overlay .counters { background: #111; border-color: #333; color: #fff; margin: 8px 10px; } .scanner-overlay .stat { background: #1a1a1a; border-color: #333; } .scanner-overlay .stat .lbl { color: #aaa; }
 .scanner-tools { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #111; margin-top: auto; } .scanner-tools .input { background: #1a1a1a; color: #fff; border-color: #333; }
+
+/* session banner */
+.session-banner { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; border-radius: 14px; padding: 12px 14px; margin: 8px 0; border: 2px solid; }
+.session-banner.open { border-color: var(--good); background: color-mix(in srgb, var(--good) 10%, var(--card)); }
+.session-banner.open.stale { border-color: var(--warn); }
+.session-banner.closed { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--card)); }
+.z-head { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.filters label { margin-top: 4px; }
+.bottom-nav a { min-width: 0; flex: 1 1 0; font-size: .62rem; padding: 7px 2px; }
 
 /* multi-select */
 .bulk-tools { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
