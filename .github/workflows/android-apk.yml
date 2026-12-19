@@ -42,7 +42,12 @@ jobs:
       # actions/checkout cannot fetch SHA-256 repositories (this repo uses them); plain git clone detects the format.
       - name: Checkout (SHA-256 repository)
         working-directory: .
-        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+        run: |
+          for i in 1 2 3 4; do
+            git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" . && exit 0
+            echo "clone failed (attempt $i), retrying"; rm -rf ./* ./.[!.]* 2>/dev/null; sleep $((i * 15))
+          done
+          exit 1
 
       - uses: actions/setup-node@v4
         with:
