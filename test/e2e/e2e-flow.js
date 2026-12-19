@@ -78,8 +78,18 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
     await page.click('.chip:has-text("من المستودع فقط")');
     await page.click('.bottom-nav a[data-href="#/receiver"]'); await page.waitForSelector('h2:has-text("RECEIVER")');
     await hidScan(page, 'DIRECT-777');
-    await page.click('button:has-text("تأكيد الجلسة واستلام الطرود")'); await confirm(page); await page.waitForSelector('text=تم استلام 1 طرد'); await page.click('.sheet button:has-text("حسناً")');
     check('scanning it in RECEIVER puts it into warehouse stock', (await api('GET', '/api/admin/parcels/DIRECT-777')).status === 'RETURNED_TO_WAREHOUSE');
+    // expected distributor = هشام, but the parcel is أيوب's -> review list, then «استلام»
+    await page.selectOption('select.input', { label: 'هشام' });
+    await hidScan(page, '000000000071');
+    check('parcel of another distributor than expected waits for review (not received yet)', (await page.locator('.list-item.review:has-text("000000000071")').count()) === 1 && (await api('GET', '/api/admin/parcels/000000000071')).status === 'ASSIGNED');
+    await page.click('.list-item.review button:has-text("استلام")'); await sleep(1000);
+    check('«استلام» on the reviewed parcel receives it', (await api('GET', '/api/admin/parcels/000000000071')).status === 'RETURNED_TO_WAREHOUSE');
+    // undo a receipt scanned by mistake (admin password + reason)
+    await page.click('.list-item:has-text("000000000071") button[title="تراجع عن الاستلام"]');
+    await page.waitForSelector('.overlay form.sheet'); await page.fill('.overlay form.sheet > textarea', 'مسح بالخطأ'); await page.fill('.overlay input[type=password]', 'Admin-Pass-123'); await page.click('.overlay form.sheet button[type=submit]'); await sleep(1200);
+    const back = await api('GET', '/api/admin/parcels/000000000071');
+    check('undo a receipt: parcel goes back to its distributor', back.status === 'ASSIGNED' && back.responsible === 'أيوب');
 
     // ---- filters ----
     await page.click('.bottom-nav a[data-href="#/search"]'); await page.waitForSelector('h3:has-text("بحث متقدم")');
@@ -117,13 +127,15 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
       await page.goto(BASE + '/' + r); await sleep(1200);
       const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (w > 1) wide.push(`${r}:+${w}px`);
+      if (/(^|\s)(null|undefined)(\s|$)/.test(await page.evaluate(() => document.querySelector('main').innerText))) wide.push(`${r}: shows null/undefined`);
     }
     for (const r of ['#/', '#/history', '#/account', '#/p/000000000002']) {
       await d.goto(BASE + '/' + r); await sleep(1200);
       const w = await d.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (w > 1) wide.push(`dist ${r}:+${w}px`);
+      if (/(^|\s)(null|undefined)(\s|$)/.test(await d.evaluate(() => document.querySelector('main').innerText))) wide.push(`dist ${r}: shows null/undefined`);
     }
-    check('no screen is wider than the phone (admin 14 screens, distributor 4)', wide.length === 0, wide.join(' '));
+    check('no screen is wider than the phone or shows "null" (admin 14 screens, distributor 4)', wide.length === 0, wide.join(' '));
     check('no uncaught JS errors', errors.length === 0, errors.slice(0, 2).join(' | '));
   } catch (e) { check('E2E crashed', false, e.stack.split('\n').slice(0, 3).join(' / ')); }
   finally { await browser.close(); srv.kill(); }

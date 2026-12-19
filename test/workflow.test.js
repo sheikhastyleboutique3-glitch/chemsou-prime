@@ -208,7 +208,7 @@ test('RECEIVER rules: warnings, review for wrong distributor, no silent ownershi
   assert.equal((await core.receiveCheck(admin, 'NOPE-123')).code, 'UNKNOWN_TRACKING');
   // undeclared (still ASSIGNED) parcel is receivable with a warning
   const u = await core.receiveCheck(admin, slices.hisham[1]);
-  assert.equal(u.ok, true); assert.equal(u.warnings.length, 1);
+  assert.equal(u.ok, true); assert.equal(u.warnings.length, 0, 'no declaration needed: the admin scan confirms'); assert.equal(u.requiresConfirm, false);
   // duplicate within one session
   r = await core.receiveCommit(admin, [{ tracking: slices.hisham[1] }, { tracking: slices.hisham[1] }]);
   assert.deepEqual([r.received, r.rejected], [1, 1]);

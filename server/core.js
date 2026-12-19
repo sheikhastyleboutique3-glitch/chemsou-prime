@@ -620,7 +620,7 @@ async function createCore(opts = {}) {
     if (p.current_status === 'IN_WAREHOUSE') return { ...base, ok: false, code: 'IN_WAREHOUSE', message: 'الطرد موجود في المستودع أصلاً ولم يُسند لأي موزع' };
     if (p.current_status === 'DELIVERED') return { ...base, ok: false, code: 'ALREADY_DELIVERED', message: 'الطرد مسجّل كمُسلَّم للزبون ولا يمكن استلامه كمرتجع' };
     const warnings = []; let requiresConfirm = false;
-    if (p.current_status === 'ASSIGNED') warnings.push('لم يعلن الموزع عن إرجاع هذا الطرد (ما زال بحالة مسند)');
+    // A parcel the distributor did not declare (still ASSIGNED) is received normally: the admin's scan is the confirmation.
     if (p.current_status === 'UNACCOUNTED') { warnings.push('طرد غير محسوم: تم العثور عليه'); requiresConfirm = true; }
     if (expectedDistributorId && p.current_distributor_id && p.current_distributor_id !== Number(expectedDistributorId)) {
       const exp = await distName(c, Number(expectedDistributorId));

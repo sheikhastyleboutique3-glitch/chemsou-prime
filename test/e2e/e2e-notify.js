@@ -17,7 +17,7 @@ const hisham = (m, u, b) => as('hisham', 'hisham-pass-1234', m, u, b);
 // record notifications instead of showing them
 const RECORD = (perm) => {
   window.__notes = [];
-  const rec = (title, o) => window.__notes.push({ title, body: o?.body || '', vibrate: o?.vibrate });
+  const rec = (title, o) => window.__notes.push({ title, body: o?.body || '', vibrate: o?.vibrate, tag: o?.tag, renotify: o?.renotify, at: Date.now() });
   const orig = ServiceWorkerRegistration.prototype.showNotification;
   ServiceWorkerRegistration.prototype.showNotification = function (t, o) { rec(t, o); return Promise.resolve(); };
   // headless test browser always reports 'denied', so the permission the phone would report is simulated here
@@ -50,18 +50,26 @@ async function open(browser, user, pass, { grant = true, native = false } = {}) 
     const A = await open(browser, 'admin', PW);
     const H = await open(browser, 'hisham', 'hisham-pass-1234');
     const S = await open(browser, 'shamsou', 'shamsou-pass-1234');
-    // admin: 3 quick deliveries by هشام -> one grouped notification
-    for (const t of ['000000000001', '000000000002', '000000000004']) await hisham('POST', `/api/my/parcels/${t}/action`, { action: 'DELIVERED' });
+    // speed: time from the distributor's tap to the admin's notification
+    const t0 = Date.now();
+    await hisham('POST', '/api/my/parcels/000000000001/action', { action: 'DELIVERED' });
+    let first = null; for (let i = 0; i < 40 && !first; i++) { await sleep(50); first = (await A.notes())[0]; }
+    const latency = first ? first.at - t0 : -1;
+    check('admin notified immediately (under 1 second)', first && latency < 1000, `${latency} ms`);
+    for (const t of ['000000000002', '000000000004']) await hisham('POST', `/api/my/parcels/${t}/action`, { action: 'DELIVERED' });
     await hisham('POST', '/api/my/parcels/000000000005/action', { action: 'RETURNED', note: 'تالف' });
-    await sleep(5500);
+    await sleep(1500);
     const an = await A.notes();
-    check('admin: 3 deliveries grouped into ONE notification', an.filter((n) => /هشام: تم توصيل 3 طرود/.test(n.title)).length === 1, JSON.stringify(an.map((n) => n.title)));
+    const del = an.filter((n) => /هشام: تم توصيل/.test(n.title));
+    check('burst of 3 deliveries = ONE notification updated in place (same tag), ending at "3 طرود"', del.length === 3 && new Set(del.map((n) => n.tag)).size === 1 && /3 طرود/.test(del.at(-1).title) && /طردين/.test(del[1].title), JSON.stringify(del.map((n) => n.title)));
+    check('updates of the same notification do not ring again', del[0].renotify === true && del.slice(1).every((n) => n.renotify === false));
+    check('notification text has no emoji (professional system look)', an.every((n) => !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(n.title + n.body)), JSON.stringify(an.map((n) => n.title)));
     check('admin: return declaration notified separately', an.some((n) => /مرتجع معلن/.test(n.title) && /000000000005/.test(n.body)));
     check('notifications vibrate', an.every((n) => Array.isArray(n.vibrate) && n.vibrate.length));
     // distributor: assignment, unassignment, correction, returns received
     await admin('POST', '/api/admin/assign', { distributorId: 1, trackingNumbers: ['000000000161', '000000000163'] });
     await sleep(1200);
-    check('distributor هشام notified of 2 new parcels', (await H.notes()).some((n) => /طرود جديدة/.test(n.title) && /2/.test(n.body)));
+    check('distributor هشام notified of 2 new parcels', (await H.notes()).some((n) => /طرود جديدة/.test(n.title) && /طردين/.test(n.body)));
     check('other distributors are NOT notified of هشام\'s parcels', (await S.notes()).length === 0, JSON.stringify(await S.notes()));
     check('admin is not notified of its own assignment', !(await A.notes()).some((n) => /أُسند/.test(n.body)));
     await admin('POST', '/api/admin/unassign', { tracking: '000000000163' }); await sleep(1000);
@@ -70,7 +78,7 @@ async function open(browser, user, pass, { grant = true, native = false } = {}) 
     await admin('POST', `/api/admin/events/${d.editableId}/correct`, { action: 'RETURNED', reason: 'خطأ', password: PW }); await sleep(1000);
     check('distributor notified when the admin edits one of his operations', (await H.notes()).some((n) => /تعديل من المدير/.test(n.title) && /000000000001/.test(n.body)));
     await admin('POST', '/api/admin/receive/commit', { items: [{ tracking: '000000000001' }, { tracking: '000000000005' }] }); await sleep(1000);
-    check('distributor notified when his returns are received (2)', (await H.notes()).some((n) => /استلام مرتجعاتك/.test(n.title) && /2/.test(n.body)));
+    check('distributor notified when his returns are received (2)', (await H.notes()).some((n) => /استلام مرتجعاتك/.test(n.title) && /طردين/.test(n.body)));
     // per-event setting: turn off "assigned"
     await H.page.goto(BASE + '/#/account'); await H.page.waitForSelector('h3:has-text("الإشعارات")');
     await H.page.locator('label:has-text("طرود جديدة مسندة إليّ") input').uncheck();
