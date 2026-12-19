@@ -48,14 +48,37 @@ export function toast(msg, kind = 'info', ms = 3200) {
   setTimeout(() => t.remove(), ms);
 }
 
+// ---- Android / browser back key closes the top dialog or scanner instead of leaving the page ----
+// One extra history entry ("guard") sits on top while dialogs are open. Closing a dialog by its own button never calls
+// history.back() (fast open/close sequences would otherwise race and navigate away); the leftover guard is reused by the
+// next dialog, or skipped automatically the next time the user presses back.
+const backTraps = []; let guardHash = null; let guardIdle = false;
+function ensureGuard() { if (guardHash === null) { history.pushState({ cpGuard: true }, ''); guardHash = location.hash; } guardIdle = false; }
+window.addEventListener('popstate', () => {
+  const sameHash = guardHash !== null && location.hash === guardHash;
+  guardHash = null;
+  if (!sameHash) { guardIdle = false; return; } // real page navigation
+  const t = backTraps.pop();
+  if (t) { t.close(); if (backTraps.length) ensureGuard(); return; }
+  if (guardIdle) { guardIdle = false; history.back(); } // the press only removed a leftover guard: do the real back now
+});
+/** Call when a dialog opens; returns release() to call when it closes by itself. */
+export function trapBack(close) {
+  const t = { close };
+  backTraps.push(t); ensureGuard();
+  return () => { const i = backTraps.indexOf(t); if (i >= 0) backTraps.splice(i, 1); if (!backTraps.length && guardHash !== null) guardIdle = true; };
+}
+
 // ---- dialogs ----
 export function modal(title, body, actions = []) {
   return new Promise((resolve) => {
-    const close = (v) => { ov.remove(); resolve(v); };
+    let release = () => {};
+    const close = (v) => { release(); ov.remove(); resolve(v); };
     const ov = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', onClick: (e) => { if (e.target === ov) close(null); } },
       h('div', { class: 'sheet' }, h('h3', null, title), h('div', { class: 'sheet-body' }, body),
         h('div', { class: 'row gap' }, actions.map((a) => h('button', { class: `btn ${a.cls || ''}`, onClick: () => close(a.value) }, a.label)))));
     document.body.append(ov);
+    release = trapBack(() => { release = () => {}; ov.remove(); resolve(null); });
     ov.querySelector('input,textarea,button')?.focus?.();
   });
 }
@@ -65,6 +88,27 @@ export async function askNote(title, placeholder = 'ملاحظة اختياري�
   const body = h('div', null, h('div', { class: 'chips' }, chips.map((c) => h('button', { type: 'button', class: 'chip', onClick: () => { ta.value = c; } }, c))), ta);
   const r = await modal(title, body, [{ label: 'تأكيد', value: 'ok', cls: 'primary' }, { label: 'رجوع', value: null }]);
   return r === 'ok' ? ta.value.trim() : undefined; // undefined = cancelled, '' = no note
+}
+// Confirmation for destructive admin actions: reason (optional) + admin password. Resolves {reason, password} or null.
+export function confirmWithPassword(title, text, { needReason = true, okLabel = 'تأكيد', danger = true, extra = null } = {}) {
+  return new Promise((resolve) => {
+    const reason = needReason ? h('textarea', { class: 'input', rows: '2', maxlength: '300', dir: 'auto', placeholder: 'السبب (إلزامي)' }) : null;
+    const pw = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: 'كلمة مرور المدير', dir: 'ltr' });
+    const err = h('div', { class: 'notice bad', hidden: '' });
+    let release = () => {};
+    const close = (v) => { release(); ov.remove(); resolve(v); };
+    const ok = h('button', { class: `btn ${danger ? 'bad' : 'primary'}`, type: 'submit' }, okLabel);
+    const ov = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true' },
+      h('form', { class: 'sheet', onSubmit: (e) => {
+        e.preventDefault();
+        if (reason && reason.value.trim().length < 2) { err.textContent = 'اكتب السبب'; err.hidden = false; reason.focus(); return; }
+        if (!pw.value) { err.textContent = 'أدخل كلمة مرور المدير'; err.hidden = false; pw.focus(); return; }
+        close({ reason: reason ? reason.value.trim() : null, password: pw.value });
+      } }, h('h3', null, title), text ? h('p', null, text) : null, extra, reason, pw, err,
+        h('div', { class: 'row gap' }, ok, h('button', { class: 'btn', type: 'button', onClick: () => close(null) }, 'إلغاء'))));
+    document.body.append(ov); (reason || pw).focus();
+    release = trapBack(() => { release = () => {}; ov.remove(); resolve(null); });
+  });
 }
 export const confirmBox = async (title, text, okLabel = 'تأكيد') => (await modal(title, h('p', null, text), [{ label: okLabel, value: 'ok', cls: 'primary' }, { label: 'إلغاء', value: null }])) === 'ok';
 

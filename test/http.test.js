@@ -178,3 +178,18 @@ test('HTTP: direct mode registers and assigns in one step; default refuses parce
     assert.equal(z.reconciled, true);
   } finally { s.close(); }
 });
+
+test('HTTP: distributors cannot delete or edit operations, sessions or distributors', async () => {
+  const s = await boot();
+  try {
+    const h = s.client(); await h.login('hisham', 'hisham-pass-1234');
+    for (const [u, b] of [['/api/admin/events/1/void', { reason: 'x1', password: 'hisham-pass-1234' }], ['/api/admin/events/1/correct', { action: 'DELIVERED', reason: 'x1', password: 'x' }],
+      ['/api/admin/distributors/2/delete', { password: 'x' }], ['/api/admin/sessions/1/delete', { password: 'x' }], ['/api/admin/sessions/1/hide', { reason: 'xx', password: 'x' }]]) {
+      assert.equal((await h.call('POST', u, b)).status, 403, u);
+    }
+    const a = s.client(); await a.login('admin', 'Admin-Pass-123');
+    const bad = await a.call('POST', '/api/admin/events/1/void', { reason: 'test', password: 'wrong' });
+    assert.equal(bad.status, 403); assert.equal(bad.json.error.code, 'BAD_PASSWORD');
+    assert.equal((await a.call('GET', '/api/auth/me')).status, 200, 'a wrong confirmation password does not log the admin out');
+  } finally { s.close(); }
+});

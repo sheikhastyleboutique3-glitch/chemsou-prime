@@ -154,8 +154,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_one_open_session ON work_sessions ((TRUE)) 
 
 CREATE OR REPLACE FUNCTION cp_session_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'work sessions cannot be deleted'; END IF;
-  IF OLD.closed_at IS NOT NULL THEN RAISE EXCEPTION 'closed session is immutable'; END IF;
+  IF TG_OP = 'DELETE' THEN
+    IF current_setting('cp.allow_session_delete', true) = 'on' THEN RETURN OLD; END IF; -- only empty sessions, checked by the app
+    RAISE EXCEPTION 'work sessions cannot be deleted';
+  END IF;
+  IF OLD.closed_at IS NOT NULL THEN
+    IF NEW.closed_at IS DISTINCT FROM OLD.closed_at OR NEW.closed_by IS DISTINCT FROM OLD.closed_by OR NEW.z_report IS DISTINCT FROM OLD.z_report
+       OR NEW.number <> OLD.number OR NEW.opened_at <> OLD.opened_at OR NEW.opening_snapshot <> OLD.opening_snapshot THEN
+      RAISE EXCEPTION 'closed session is immutable';
+    END IF;
+    RETURN NEW; -- only hide / unhide
+  END IF;
   IF NEW.number <> OLD.number OR NEW.opened_at <> OLD.opened_at OR NEW.opened_by <> OLD.opened_by
      OR NEW.opening_snapshot <> OLD.opening_snapshot OR NEW.business_date <> OLD.business_date THEN
     RAISE EXCEPTION 'session opening data is immutable';
@@ -165,8 +174,28 @@ END $$;
 CREATE OR REPLACE TRIGGER trg_session_guard BEFORE UPDATE OR DELETE ON work_sessions FOR EACH ROW EXECUTE FUNCTION cp_session_guard();
 CREATE OR REPLACE TRIGGER trg_session_no_truncate BEFORE TRUNCATE ON work_sessions FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable_stmt();
 
+-- Deleted (voided) operations. The event itself is never removed: a void row hides it from state, lists and reports,
+-- with who / when / why. Restoring removes the void row (both actions are also in audit_log).
+CREATE TABLE IF NOT EXISTS event_voids (
+  event_id INTEGER PRIMARY KEY REFERENCES parcel_events(id),
+  voided_by INTEGER NOT NULL REFERENCES users(id),
+  voided_at TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (length(reason) >= 2)
+);
+CREATE OR REPLACE FUNCTION cp_void_no_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'event voids cannot be edited'; END $$;
+CREATE OR REPLACE TRIGGER trg_void_no_update BEFORE UPDATE ON event_voids FOR EACH ROW EXECUTE FUNCTION cp_void_no_update();
+
+ALTER TABLE parcels ADD COLUMN IF NOT EXISTS removed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE distributors ADD COLUMN IF NOT EXISTS deleted_at TEXT;
+ALTER TABLE warehouse_receipts ADD COLUMN IF NOT EXISTS event_id INTEGER;
+ALTER TABLE work_sessions ADD COLUMN IF NOT EXISTS hidden_at TEXT;
+ALTER TABLE work_sessions ADD COLUMN IF NOT EXISTS hidden_by INTEGER;
+ALTER TABLE work_sessions ADD COLUMN IF NOT EXISTS hidden_reason TEXT;
+
 CREATE OR REPLACE FUNCTION cp_check_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('cp.correction', true) = 'on' THEN RETURN NEW; END IF; -- state rebuilt from the event log after an admin deletion
   IF NOT EXISTS (SELECT 1 FROM status_transitions WHERE from_status = OLD.current_status AND to_status = NEW.current_status) THEN
     RAISE EXCEPTION 'illegal status transition % -> %', OLD.current_status, NEW.current_status;
   END IF;

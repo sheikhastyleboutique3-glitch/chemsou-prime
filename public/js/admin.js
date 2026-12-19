@@ -1,9 +1,9 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download, beep } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmWithPassword, debounce, download, beep } from './util.js';
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
-import { timeline } from './dist.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner, sessionsListView } from './session.js';
+import { adminHistory, opButtons } from './ops.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -15,7 +15,11 @@ export async function homeView(root) {
   const holder = h('div'); root.append(holder);
   async function load() {
     const [d, banner] = await Promise.all([get('/api/admin/dashboard'), sessionBanner({ onChange: load })]);
-    clear(holder).append(banner,
+    const s = d.session;
+    const sessionCard = s ? h('div', { class: 'card' }, h('strong', null, `منذ فتح الجلسة Z-${String(s.number).padStart(4, '0')}`),
+      h('div', { class: 'stats' }, stat('أُدخل للمستودع', s.registered), stat('أُسند', s.assigned), stat('تم التوصيل', s.delivered, 'good'), stat('تم الإلغاء', s.cancelled, 'warn'), stat('مرتجع معلن', s.returnsDeclared, 'bad'), stat('مستلم بالمستودع', s.received, 'good')),
+      h('div', { class: 'muted' }, `مرحّل من جلسات سابقة (ما زال عند الموزعين): ${s.carriedOver}`)) : null;
+    clear(holder).append(banner, sessionCard, h('h3', null, 'المخزون الكلي الحالي'),
       h('div', { class: 'stats' },
         stat('إجمالي الطرود', d.total, 'hl'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
         stat('تم التوصيل', d.delivered, 'good', '#/list/DELIVERED'), stat('تم الإلغاء', d.cancelled, 'warn', '#/list/CANCELLED'),
@@ -72,6 +76,12 @@ export async function distributorView(root, id) {
       h('div', { class: 'row gap wrap' },
         h('button', { class: 'btn', onClick: async () => { const v = await promptText('تعديل الاسم', d.name); if (v) { try { await patch(`/api/admin/distributors/${id}`, { name: v }); load(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'تعديل الاسم'),
         h('button', { class: 'btn', onClick: async () => { if (await confirmBox(d.active ? 'إيقاف الحساب' : 'تفعيل الحساب', d.active ? 'سيتم إنهاء جلساته فوراً ولن يستطيع الدخول.' : 'سيستطيع الدخول مجدداً.')) { await patch(`/api/admin/distributors/${id}`, { active: !d.active }); load(); } } }, d.active ? 'إيقاف' : 'تفعيل'),
+        h('button', { class: 'btn', onClick: async () => { const v = await promptText('تعديل اسم المستخدم', d.username); if (v) { try { await patch(`/api/admin/distributors/${id}`, { username: v }); toast('تم تعديل اسم المستخدم', 'ok'); load(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'تعديل اسم المستخدم'),
+        h('button', { class: 'btn bad', onClick: async () => {
+          if (d.custody || d.unaccounted) return toast(`لا يمكن حذف الموزع: عنده ${d.custody + d.unaccounted} طرد. استلمها أولاً.`, 'err', 5000);
+          const r = await confirmWithPassword(`حذف الموزع ${d.name}`, 'سيتم حذف الحساب وإيقاف دخوله فوراً. يبقى اسمه في سجل الطرود القديمة.', { needReason: false, okLabel: '🗑 حذف الموزع' });
+          if (!r) return;
+          try { await post(`/api/admin/distributors/${id}/delete`, { password: r.password }); toast('تم حذف الموزع', 'ok'); location.hash = '#/distributors'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🗑 حذف الموزع'),
         h('button', { class: 'btn', onClick: async () => { if (await confirmBox('إعادة تعيين كلمة المرور', 'سيتم إنشاء كلمة مرور مؤقتة جديدة وإنهاء جلساته.')) { const r = await post(`/api/admin/distributors/${id}/reset-password`); await showPassword(d.name, d.username, r.newPassword); } } }, 'إعادة تعيين كلمة المرور')),
       h('h3', null, `الطرود في العهدة (${parcels.length})`),
       parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);
@@ -81,7 +91,7 @@ export async function distributorView(root, id) {
         const sel = [...checks].filter(([, c]) => c.checked).map(([t]) => t); if (!sel.length) return toast('حدد طروداً أولاً', 'warn');
         const note = await askNote(`تحديد ${sel.length} طرد كغير محسوم`); if (note === undefined) return;
         try { const r = await post('/api/admin/unaccounted', { trackingNumbers: sel, note }); toast(`تم تحديد ${r.marked} طرد`, 'ok'); load(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تحديد المحدد كغير محسوم') : null,
-      h('h3', null, 'نشاط الموزع'), eventTable(events));
+      h('h3', null, 'نشاط الموزع'), h('p', { class: 'muted small' }, 'يمكن حذف أو تعديل آخر عملية على كل طرد (✏️ / 🗑). العمليات المحذوفة تظهر مشطوبة.'), eventTable(events, load));
   }
   await load();
   return { refresh: load };
@@ -90,9 +100,9 @@ async function promptText(title, value = '') {
   const i = h('input', { class: 'input', value, dir: 'auto' });
   return (await modal(title, i, [{ label: 'حفظ', value: 'ok', cls: 'primary' }, { label: 'إلغاء', value: null }])) === 'ok' ? i.value.trim() : null;
 }
-function eventTable(events) {
+function eventTable(events, reload) {
   if (!events.length) return h('p', { class: 'muted center' }, 'لا توجد عمليات');
-  return table(['الوقت', 'Tracking', 'العملية', 'بواسطة', 'ملاحظة'], events.map((e) => h('tr', null, h('td', null, fmt(e.at, true)), h('td', null, h('a', { href: `#/search/${encodeURIComponent(e.tracking)}` }, mono(e.tracking))), h('td', null, EVENT_AR[e.type] || e.type), h('td', null, e.by), h('td', { dir: 'auto' }, e.note || ''))));
+  return table(['الوقت', 'Tracking', 'العملية', 'بواسطة', 'ملاحظة', ''], events.map((e) => h('tr', { class: e.voidedAt ? 'voided' : '' }, h('td', null, fmt(e.at, true)), h('td', null, h('a', { href: `#/search/${encodeURIComponent(e.tracking)}` }, mono(e.tracking))), h('td', null, EVENT_AR[e.type] || e.type), h('td', null, e.by), h('td', { dir: 'auto' }, e.note || ''), h('td', null, opButtons(e, reload)))));
 }
 
 // ============ ASSIGN (توزيع الطرود) ============
@@ -285,6 +295,8 @@ function filtersPanel() {
 function parcelCard(d, reload) {
   const row = (l, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, l), h('span', null, v ?? '—'));
   const act = async (fn) => { try { await fn(); reload(); } catch (e) { toast(errMsg(e), 'err'); } };
+  if (d.removed) return h('div', null, h('div', { class: 'card' }, h('div', { class: 'mono big-tn' }, d.tracking), h('div', { class: 'notice bad' }, 'هذا الطرد محذوف من النظام (حُذفت كل عملياته). لإرجاعه: استرجع آخر عملية محذوفة، أو أدخله للمستودع من جديد.')),
+    h('h3', null, 'السجل الكامل'), adminHistory(d, reload));
   return h('div', null, h('div', { class: 'card' }, h('div', { class: 'mono big-tn' }, d.tracking), statusBadge(d.status),
     row('المسؤول الحالي', d.responsible), row('آخر موزع', d.lastDistributor), row('الموقع الحالي', { WAREHOUSE: 'المستودع', DISTRIBUTOR: 'عهدة الموزع', CUSTOMER: 'سُلّم للزبون', UNKNOWN: 'غير معروف' }[d.custody]),
     row('تاريخ التسجيل', fmt(d.registeredAt)), row('تاريخ الإسناد', fmt(d.assignedAt)), row('تاريخ التوصيل', fmt(d.deliveredAt)), row('تاريخ الإلغاء', fmt(d.cancelledAt)), row('تاريخ إعلان المرتجع', fmt(d.returnDeclaredAt)), row('تاريخ الاستلام الفعلي', fmt(d.receivedAt))),
@@ -294,7 +306,7 @@ function parcelCard(d, reload) {
       ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'].includes(d.status) ? h('button', { class: 'btn bad', onClick: async () => { const n = await askNote('تحديد كغير محسوم'); if (n !== undefined) act(() => post('/api/admin/unaccounted', { trackingNumbers: [d.tracking], note: n })); } }, 'تحديد كغير محسوم') : null,
       d.status === 'UNACCOUNTED' ? [h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد مع الموزع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'ASSIGNED', note: n })); } }, 'إعادته لعهدة الموزع'),
         h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد في المستودع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'WAREHOUSE', note: n })); } }, 'إعادته للمستودع')] : null),
-    h('h3', null, 'السجل الزمني الكامل'), timeline(d.events.map((e) => ({ ...e, by: `${e.by}${e.distributor ? ' · ' + e.distributor : ''}` }))),
+    h('h3', null, 'السجل الزمني الكامل'), h('p', { class: 'muted small' }, 'يمكن تعديل أو حذف آخر عملية فقط. لحذف عملية أقدم احذف ما بعدها أولاً.'), adminHistory(d, reload),
     d.receipts.length ? [h('h3', null, 'إيصالات الاستلام'), ...d.receipts.map((r) => h('div', { class: 'card' }, row('استلمه', r.receivedBy), row('الوقت', fmt(r.receivedAt, true)), row('الموزع السابق', r.previousDistributor), row('الحالة السابقة', STATUS[r.previousStatus]?.[0]), row('الدفعة', mono(r.batchId)), row('ملاحظة', r.note)))] : null);
 }
 
@@ -343,7 +355,7 @@ export async function logView(root) {
   async function load() {
     const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)); qs.set('limit', '200');
     const { events } = await get(`/api/admin/events?${qs}`);
-    clear(out).append(eventTable(events));
+    clear(out).append(eventTable(events, load));
   }
   const sel = (key, opts, ph) => h('select', { class: 'input', onChange: (e) => { f[key] = e.target.value; load(); } }, h('option', { value: '' }, ph), opts.map(([v, l]) => h('option', { value: v }, l)));
   root.append(h('h2', null, 'سجل العمليات'), h('div', { class: 'row gap wrap' },

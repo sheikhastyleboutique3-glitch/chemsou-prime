@@ -257,7 +257,8 @@ test('atomicity: a failing batch leaves no partial assignment', async () => {
   const { core, admin, dist, warehouse } = await setup();
   const origTx = core.db.tx;
   let n = 0;
-  core.db.tx = (fn) => origTx((c) => fn({ ...c, query: (sql, p) => { if (/INSERT INTO parcel_events/.test(sql) && ++n === 3) throw new Error('boom'); return c.query(sql, p); } }));
+  const boom = (sql) => { if (/INSERT INTO parcel_events/.test(sql) && ++n === 3) throw new Error('boom'); };
+  core.db.tx = (fn) => origTx((c) => fn({ ...c, query: (sql, p) => { boom(sql); return c.query(sql, p); }, one: (sql, p) => { boom(sql); return c.one(sql, p); } }));
   const before = await core.dashboard();
   await assert.rejects(() => core.assign(admin, dist.hisham.id, warehouse.slice(0, 5)), /boom/);
   core.db.tx = origTx;
@@ -374,4 +375,139 @@ test('filtered search: status, distributor, warehouse, date range, text', async 
   const later = core.today();
   assert.equal((await core.queryParcels({ from: later })).total, 0);
   assert.equal((await core.queryParcels({ to: today, dateField: 'registered' })).total, 200);
+});
+
+const PW = 'Admin-Pass-123';
+test('delete an operation: parcel goes back, counters and reports follow, history keeps it struck out', async () => {
+  const { core, admin, dist, slices } = await setup();
+  const h = dist.hisham.user; const t = slices.hisham[0];
+  await core.distributorAction(h, t, 'DELIVERED', 'تم');
+  const delivered = (await core.parcelDetail(t)).deletableId;
+  await assert.rejects(() => core.voidEvent(admin, delivered, 'خطأ', 'wrong-password'), (e) => e.code === 'BAD_PASSWORD');
+  await assert.rejects(() => core.voidEvent(admin, delivered, '', PW), (e) => e.code === 'BAD_INPUT');
+  assert.equal((await core.dashboard()).delivered, 1);
+  await core.voidEvent(admin, delivered, 'سُجّل بالخطأ', PW);
+  const d = await core.parcelDetail(t);
+  assert.deepEqual([d.status, d.responsible, d.deliveredAt], ['ASSIGNED', 'هشام', null]);
+  assert.equal(d.history.find((e) => e.id === delivered).voidReason, 'سُجّل بالخطأ');
+  assert.ok(!d.events.some((e) => e.type === 'DELIVERED'), 'live history no longer has it');
+  assert.equal((await core.dashboard()).delivered, 0);
+  assert.equal((await core.computeReport(core.today())).totals.delivered, 0);
+  assert.ok(!(await core.distributorHistory(h)).some((e) => e.type === 'DELIVERED'));
+  assert.deepEqual((await core.distributorLookup(h, t)).allowedActions, ['DELIVERED', 'CANCELLED', 'RETURNED'], 'distributor can act again');
+  // restore brings it back
+  await core.restoreEvent(admin, delivered, 'كان صحيحاً', PW);
+  assert.equal((await core.parcelDetail(t)).status, 'DELIVERED');
+  // only the latest operation can be deleted
+  const assignedEv = (await core.parcelDetail(t)).events.find((e) => e.type === 'ASSIGNED').id;
+  await assert.rejects(() => core.voidEvent(admin, assignedEv, 'x1', PW), (e) => e.code === 'NOT_LAST');
+  // restore is refused when the parcel moved on
+  await core.voidEvent(admin, delivered, 'خطأ', PW);
+  await core.distributorAction(h, t, 'CANCELLED');
+  await assert.rejects(() => core.restoreEvent(admin, delivered, 'x1', PW), (e) => e.code === 'CANNOT_RESTORE');
+  assert.equal((await core.computeReport(core.today())).reconciled, true);
+  await assert.rejects(() => core.db.query('UPDATE event_voids SET reason=$1', ['hack']), /cannot be edited/);
+});
+
+test('edit an operation: delivered by mistake becomes return, done by the admin for the distributor', async () => {
+  const { core, admin, dist, slices } = await setup();
+  const h = dist.hisham.user; const t = slices.hisham[1];
+  await core.distributorAction(h, t, 'DELIVERED');
+  const id = (await core.parcelDetail(t)).editableId;
+  await core.correctEvent(admin, id, 'RETURNED', 'الزبون رفض', 'خطأ في الضغط', PW);
+  const d = await core.parcelDetail(t);
+  assert.equal(d.status, 'RETURN_PENDING');
+  const last = d.events.at(-1);
+  assert.deepEqual([last.type, last.by, last.distributor, last.note], ['RETURN_DECLARED', 'المدير', 'هشام', 'الزبون رفض']);
+  assert.ok((await core.distributorHistory(h)).some((e) => e.tracking === t && e.type === 'RETURN_DECLARED'), 'distributor sees the corrected operation');
+  // a correction that is not allowed from the restored state is refused and nothing changes
+  const id2 = (await core.parcelDetail(t)).editableId;
+  await core.distributorAction(h, slices.hisham[2], 'CANCELLED');
+  const cancelId = (await core.parcelDetail(slices.hisham[2])).editableId;
+  await core.correctEvent(admin, cancelId, 'DELIVERED', null, 'سلّمه فعلاً', PW);
+  assert.equal((await core.parcelDetail(slices.hisham[2])).status, 'DELIVERED');
+  const assignedOnly = (await core.parcelDetail(slices.hisham[3])).deletableId;
+  await assert.rejects(() => core.correctEvent(admin, assignedOnly, 'DELIVERED', null, 'x1', PW), (e) => e.code === 'NOT_EDITABLE');
+  assert.ok(id2);
+});
+
+test('delete back to nothing: parcel removed from the system, can be taken in again; receipts follow deletions', async () => {
+  const { core, admin, dist, warehouse, slices } = await setup();
+  const w = warehouse[0];
+  await core.assign(admin, dist.ayoub.id, [w]);
+  await core.voidEvent(admin, (await core.parcelDetail(w)).deletableId, 'أُسند بالخطأ', PW);
+  assert.equal((await core.parcelDetail(w)).status, 'IN_WAREHOUSE');
+  await core.voidEvent(admin, (await core.parcelDetail(w)).deletableId, 'ليس طردنا', PW);
+  const d = await core.parcelDetail(w);
+  assert.equal(d.removed, true);
+  assert.equal((await core.dashboard()).total, 199);
+  assert.equal((await core.searchParcels(w)).length, 0);
+  assert.equal((await core.assign(admin, dist.ayoub.id, [w])).results[0].result, 'NOT_IN_WAREHOUSE');
+  assert.equal((await core.computeReport(core.today())).global.total, 199);
+  assert.equal((await core.registerParcels(admin, [w])).registered, 1, 'taken in again');
+  assert.equal((await core.dashboard()).total, 200);
+  // receipt deletion: parcel goes back to the distributor's custody, receipt hidden
+  const t = slices.shamsou[0];
+  await core.distributorAction(dist.shamsou.user, t, 'RETURNED');
+  await core.receiveCommit(admin, [{ tracking: t }]);
+  await core.voidEvent(admin, (await core.parcelDetail(t)).deletableId, 'لم يصل فعلاً', PW);
+  const r = await core.parcelDetail(t);
+  assert.deepEqual([r.status, r.responsible, r.receipts.length], ['RETURN_PENDING', 'شمسو', 0]);
+});
+
+test('Z report follows deletions, a closed session is marked modified; sessions: delete only empty, hide/unhide', async () => {
+  const { core, admin, dist, slices } = await setup();
+  const t = slices.hisham[0];
+  await core.distributorAction(dist.hisham.user, t, 'DELIVERED');
+  const closed = await core.closeSession(admin);
+  assert.equal(closed.z.movements.delivered, 1); assert.equal(closed.modified, false);
+  await core.openSession(admin);
+  await core.voidEvent(admin, (await core.parcelDetail(t)).deletableId, 'خطأ', PW);
+  const again = await core.getSession(closed.id);
+  assert.equal(again.modified, true); assert.equal(again.z.movements.delivered, 0); assert.equal(again.original.movements.delivered, 1);
+  assert.equal(again.z.reconciled, true);
+  await assert.rejects(() => core.deleteSession(admin, closed.id, PW), (e) => e.code === 'NOT_EMPTY');
+  await assert.rejects(() => core.hideSession(admin, closed.id, true, 'قديمة', 'bad'), (e) => e.code === 'BAD_PASSWORD');
+  await core.hideSession(admin, closed.id, true, 'قديمة', PW);
+  assert.equal((await core.listSessions()).some((s) => s.id === closed.id), false);
+  assert.equal((await core.listSessions({ includeHidden: true })).find((s) => s.id === closed.id).hiddenReason, 'قديمة');
+  await core.hideSession(admin, closed.id, false, null, PW);
+  assert.equal((await core.listSessions()).some((s) => s.id === closed.id), true);
+  // an empty session (opened by mistake) can be deleted permanently
+  await core.closeSession(admin);
+  const empty = await core.openSession(admin);
+  await core.deleteSession(admin, empty.id, PW);
+  assert.equal(await core.currentSession(), null);
+  await assert.rejects(() => core.db.query('DELETE FROM work_sessions'), /cannot be deleted/);
+});
+
+test('session counters start from zero, with parcels carried over', async () => {
+  const { core, admin, dist, slices } = await setup();
+  let s = (await core.dashboard()).session;
+  assert.equal(s.assigned, 160);
+  await core.closeSession(admin); await core.openSession(admin);
+  s = (await core.dashboard()).session;
+  assert.deepEqual([s.registered, s.assigned, s.delivered, s.carriedOver], [0, 0, 0, 160]);
+  await core.distributorAction(dist.hisham.user, slices.hisham[0], 'DELIVERED');
+  s = (await core.dashboard()).session;
+  assert.deepEqual([s.delivered, s.carriedOver], [1, 159]);
+  assert.equal((await core.dashboard()).delivered, 1);
+});
+
+test('delete a distributor: refused while holding parcels, name and username reusable afterwards', async () => {
+  const { core, admin, dist, slices } = await setup();
+  await assert.rejects(() => core.deleteDistributor(admin, dist.abdelilah.id, PW), (e) => e.code === 'HAS_PARCELS' && e.extra.parcels === 40);
+  for (const t of slices.abdelilah) await core.distributorAction(dist.abdelilah.user, t, 'DELIVERED');
+  await assert.rejects(() => core.deleteDistributor(admin, dist.abdelilah.id, 'nope'), (e) => e.code === 'BAD_PASSWORD');
+  await core.deleteDistributor(admin, dist.abdelilah.id, PW);
+  assert.ok(!(await core.listDistributors()).some((d) => d.id === dist.abdelilah.id));
+  await assert.rejects(() => core.login('abdelilah', 'abdelilah-pass-1234', 'x'), (e) => e.code === 'BAD_LOGIN');
+  assert.match((await core.parcelDetail(slices.abdelilah[0])).lastDistributor, /عبد الإله \(محذوف/);
+  const again = await core.createDistributor(admin, { name: 'عبد الإله', username: 'abdelilah', password: 'new-pass-1234' });
+  assert.ok(again.id);
+  await assert.rejects(() => core.assign(admin, dist.abdelilah.id, ['x']), (e) => e.status === 404);
+  // edit username
+  await core.updateDistributor(admin, dist.hisham.id, { username: 'hisham2' });
+  assert.ok((await core.login('hisham2', 'hisham-pass-1234', 'y')).token);
+  await assert.rejects(() => core.updateDistributor(admin, dist.ayoub.id, { username: 'hisham2' }), (e) => e.code === 'DUPLICATE');
 });

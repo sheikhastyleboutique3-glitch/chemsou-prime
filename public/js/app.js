@@ -55,13 +55,20 @@ const NAV = {
   ADMIN: [['🏠', 'الرئيسية', '#/'], ['📥', 'إدخال', '#/stockin'], ['📦', 'توزيع', '#/assign'], ['↩️', 'RECEIVER', '#/receiver'], ['👥', 'الموزعون', '#/distributors'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
   DISTRIBUTOR: [['📦', 'طرودي', '#/'], ['📷', 'سكان الباركود', '#/scan'], ['🧾', 'سجل العمليات', '#/history'], ['👤', 'حسابي', '#/account']],
 };
-let main, banner;
+let main, banner, backBtn;
+// Where "back" goes when there is no previous page inside the app (e.g. the app was opened on a deep link).
+function parentOf(hash) {
+  const [a] = hash.split('/');
+  return { p: '#/', distributor: '#/distributors', z: '#/reports', search: hash.includes('/') ? '#/search' : '#/', list: '#/' }[a] || '#/';
+}
+const visited = [location.hash || '#/']; // pages visited inside the app since it was opened
+function goBack() { if (visited.length > 1) history.back(); else location.hash = parentOf(location.hash.replace(/^#\/?/, '')); }
 function shell() {
   banner = h('div', { class: 'offline-banner', hidden: '' }, 'أنت غير متصل بالإنترنت');
   main = h('main', { class: 'main' });
   const nav = h('nav', { class: 'bottom-nav' }, NAV[state.user.role].map(([i, l, href]) => h('a', { href, 'data-href': href }, h('span', { class: 'ni' }, i), h('span', { class: 'nl' }, l))));
   clear(app).append(
-    h('header', { class: 'top' }, h('div', { class: 'brand' }, h('img', { src: '/icons/icon.svg', alt: '' }), h('strong', null, 'Chemsou Prime')),
+    h('header', { class: 'top' }, h('div', { class: 'brand' }, (backBtn = h('button', { class: 'back-btn', type: 'button', hidden: '', 'aria-label': 'رجوع', onClick: goBack }, '→ رجوع')), h('img', { src: '/icons/icon.svg', alt: '' }), h('strong', null, 'Chemsou Prime')),
       h('div', { class: 'row gap' }, h('span', { class: 'muted who' }, state.user.displayName), h('button', { class: 'icon-btn', title: 'السمة', onClick: cycleTheme }, '🌓'), h('button', { class: 'icon-btn', title: 'خروج', onClick: logout }, '⎋'))),
     banner, main, nav);
   paintBanner();
@@ -88,6 +95,7 @@ async function route() {
   if (!state.user || state.user.mustChangePassword) return;
   view?.dispose?.(); view = null; resetScanHandlers();
   const hash = location.hash.replace(/^#\/?/, '');
+  if (backBtn) backBtn.hidden = hash === '';
   const routes = ROUTES[state.user.role];
   let m, fn;
   for (const [re, f] of routes) { if ((m = re.exec(hash))) { fn = f; break; } }
@@ -99,7 +107,11 @@ async function route() {
   catch (e) { content.append(h('div', { class: 'notice bad' }, e.message), h('button', { class: 'btn', onClick: route }, 'إعادة المحاولة')); }
   window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  const hsh = location.hash || '#/';
+  if (visited.length > 1 && visited[visited.length - 2] === hsh) visited.pop(); else if (visited[visited.length - 1] !== hsh) visited.push(hsh);
+  route();
+});
 
 // ---------------- realtime ----------------
 // Refresh the visible screen without disturbing the user: skipped while a dialog/scanner is open or a field is focused.
@@ -115,7 +127,7 @@ const LBL = { DELIVERED: 'سلّم', CANCELLED: 'ألغى', RETURN_DECLARED: 'أ
 onRealtime((e) => {
   if (e.type === 'reconnected') checkForUpdate(); // a deploy restarts the server, which reconnects the live stream
   if (!state.user) return;
-  if (e.type === 'parcel' && state.user.role === 'ADMIN') toast(`${e.distributorName} ${LBL[e.action] || ''} الطرد ${e.tracking}`, 'info', 4000);
+  if (e.type === 'parcel' && state.user.role === 'ADMIN' && LBL[e.action]) toast(`${e.distributorName} ${LBL[e.action]} الطرد ${e.tracking}`, 'info', 4000); // admin corrections are not announced back to the admin
   if (e.type === 'assigned' && state.user.role === 'DISTRIBUTOR') toast('تم إسناد طرود جديدة إليك 📦', 'ok');
   if (e.type === 'received' && state.user.role === 'ADMIN') { /* refresh only */ }
   refresh();

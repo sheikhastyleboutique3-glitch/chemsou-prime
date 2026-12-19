@@ -105,7 +105,12 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   ad.get('/dashboard', async (req, res) => res.json(await core.dashboard()));
   ad.get('/distributors', async (req, res) => res.json({ distributors: await core.listDistributors() }));
   ad.post('/distributors', async (req, res) => res.status(201).json(await core.createDistributor(req.user, req.body || {}, req.ip)));
-  ad.patch('/distributors/:id', async (req, res) => res.json(await core.updateDistributor(req.user, +req.params.id, { name: req.body?.name, active: req.body?.active }, req.ip)));
+  ad.patch('/distributors/:id', async (req, res) => res.json(await core.updateDistributor(req.user, +req.params.id, { name: req.body?.name, active: req.body?.active, username: req.body?.username }, req.ip)));
+  ad.post('/distributors/:id/delete', async (req, res) => res.json(await core.deleteDistributor(req.user, +req.params.id, req.body?.password, req.ip)));
+  // delete / restore / correct an operation (admin password + reason required)
+  ad.post('/events/:id/void', async (req, res) => res.json(await core.voidEvent(req.user, +req.params.id, req.body?.reason, req.body?.password, req.ip)));
+  ad.post('/events/:id/restore', async (req, res) => res.json(await core.restoreEvent(req.user, +req.params.id, req.body?.reason, req.body?.password, req.ip)));
+  ad.post('/events/:id/correct', async (req, res) => res.json(await core.correctEvent(req.user, +req.params.id, req.body?.action, req.body?.note, req.body?.reason, req.body?.password, req.ip)));
   ad.post('/distributors/:id/reset-password', async (req, res) => res.json(await core.resetDistributorPassword(req.user, +req.params.id, req.ip)));
   ad.get('/distributors/:id/parcels', async (req, res) => res.json({ parcels: await core.parcelsByDistributor(+req.params.id, req.query.status) }));
   ad.get('/distributors/:id/activity', async (req, res) => res.json({ events: await core.eventLog({ distributorId: +req.params.id, limit: req.query.limit || 200 }) }));
@@ -133,7 +138,10 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   ad.get('/session', async (req, res) => res.json({ session: await core.currentSession() }));
   ad.post('/session/open', async (req, res) => res.json(await core.openSession(req.user, req.ip)));
   ad.post('/session/close', async (req, res) => res.json(await core.closeSession(req.user, req.ip)));
-  ad.get('/sessions', async (req, res) => res.json({ sessions: await core.listSessions() }));
+  ad.get('/sessions', async (req, res) => res.json({ sessions: await core.listSessions({ includeHidden: req.query.hidden === '1' }) }));
+  ad.post('/sessions/:id/hide', async (req, res) => res.json(await core.hideSession(req.user, +req.params.id, true, req.body?.reason, req.body?.password, req.ip)));
+  ad.post('/sessions/:id/unhide', async (req, res) => res.json(await core.hideSession(req.user, +req.params.id, false, null, req.body?.password, req.ip)));
+  ad.post('/sessions/:id/delete', async (req, res) => res.json(await core.deleteSession(req.user, +req.params.id, req.body?.password, req.ip)));
   ad.get('/sessions/:id', async (req, res) => res.json(await core.getSession(+req.params.id)));
   ad.get('/sessions/:id/csv', async (req, res) => {
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="z-report-${+req.params.id}.csv"` });
