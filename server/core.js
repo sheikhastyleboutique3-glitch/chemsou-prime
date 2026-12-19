@@ -236,8 +236,117 @@ async function createCore(opts = {}) {
   }
   const distName = async (c, id) => (id ? (await c.one('SELECT name FROM distributors WHERE id=$1', [id]))?.name : null);
 
+  // ---------- daily work sessions (Z report) ----------
+  const NO_SESSION = () => new AppError('NO_SESSION', 'لا توجد جلسة مفتوحة. افتح جلسة اليوم أولاً من الصفحة الرئيسية.', 409);
+  async function requireSession(c) {
+    const ses = await c.one('SELECT id, number FROM work_sessions WHERE closed_at IS NULL');
+    if (!ses) throw NO_SESSION();
+    return ses;
+  }
+  async function inventorySnapshot(c) {
+    const byStatus = Object.fromEntries((await c.query('SELECT current_status s, COUNT(*)::int n FROM parcels GROUP BY 1')).map((r) => [r.s, r.n]));
+    const perDistributor = await c.query(`SELECT d.id, d.name,
+        COUNT(p.id) FILTER (WHERE p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING'))::int custody,
+        COUNT(p.id) FILTER (WHERE p.current_status='ASSIGNED')::int assigned,
+        COUNT(p.id) FILTER (WHERE p.current_status='CANCELLED')::int cancelled,
+        COUNT(p.id) FILTER (WHERE p.current_status='RETURN_PENDING')::int "returnPending",
+        COUNT(p.id) FILTER (WHERE p.current_status='UNACCOUNTED')::int unaccounted
+      FROM distributors d LEFT JOIN parcels p ON p.current_distributor_id=d.id GROUP BY d.id ORDER BY d.id`);
+    const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
+    return { byStatus, total, perDistributor };
+  }
+  const sessionRow = (r) => r && ({ id: r.id, number: r.number, businessDate: r.business_date, openedAt: r.opened_at, openedBy: r.opened_by_name, closedAt: r.closed_at, closedBy: r.closed_by_name, open: !r.closed_at });
+  const SESSION_SELECT = `SELECT s.*, uo.display_name opened_by_name, uc.display_name closed_by_name FROM work_sessions s JOIN users uo ON uo.id=s.opened_by LEFT JOIN users uc ON uc.id=s.closed_by`;
+  core.currentSession = async () => sessionRow(await db.one(`${SESSION_SELECT} WHERE s.closed_at IS NULL`));
+  core.openSession = async (admin, ip) => {
+    try {
+      return await tx(async (c, emit) => {
+        // SHARE lock: waits for in-flight parcel writes and blocks new ones until commit, so the opening snapshot is exact.
+        await c.query('LOCK TABLE parcels IN SHARE MODE');
+        if (await c.one('SELECT 1 FROM work_sessions WHERE closed_at IS NULL')) throw new AppError('SESSION_OPEN', 'توجد جلسة مفتوحة بالفعل. أغلقها أولاً.', 409);
+        const number = (await c.one('SELECT COALESCE(MAX(number),0)+1 n FROM work_sessions')).n;
+        const at = nowIso();
+        const row = await c.one('INSERT INTO work_sessions(number,business_date,opened_at,opened_by,opening_snapshot) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+          [number, tzu.localDate(core.getTimezone(), core.now().getTime()), at, admin.id, JSON.stringify(await inventorySnapshot(c))]);
+        await core.audit(c, admin.id, 'SESSION_OPENED', { number }, ip);
+        emit({ type: 'session' });
+        return row.id;
+      }).then((id) => core.getSession(id));
+    } catch (e) { if (isUnique(e)) throw new AppError('SESSION_OPEN', 'توجد جلسة مفتوحة بالفعل.', 409); throw e; }
+  };
+  const BUCKETS = ['IN_WAREHOUSE', 'ASSIGNED', 'DELIVERED', 'CANCELLED', 'RETURN_PENDING', 'RETURNED_TO_WAREHOUSE', 'UNACCOUNTED'];
+  async function buildZ(c, ses, closedAt, closedByName) {
+    const start = ses.opened_at, end = closedAt;
+    const opening = JSON.parse(ses.opening_snapshot);
+    const closing = await inventorySnapshot(c);
+    const ev = await c.query(`SELECT e.event_type t, e.previous_status f, e.new_status n, e.distributor_id d, COUNT(*)::int k FROM parcel_events e
+      WHERE e.timestamp >= $1 AND e.timestamp <= $2 GROUP BY 1,2,3,4`, [start, end]);
+    const movements = {}; for (const r of ev) movements[r.t] = (movements[r.t] || 0) + r.k;
+    // Reconciliation per status: opening + in - out must equal closing.
+    const flow = Object.fromEntries(BUCKETS.map((b) => [b, { opening: opening.byStatus[b] || 0, in: 0, out: 0, closing: closing.byStatus[b] || 0 }]));
+    for (const r of ev) { if (r.f && flow[r.f]) flow[r.f].out += r.k; if (flow[r.n]) flow[r.n].in += r.k; }
+    for (const b of BUCKETS) flow[b].ok = flow[b].opening + flow[b].in - flow[b].out === flow[b].closing;
+    const per = closing.perDistributor.map((d) => {
+      const mine = ev.filter((r) => r.d === d.id); const sum = (t) => mine.filter((r) => r.t === t).reduce((a, r) => a + r.k, 0);
+      const op = opening.perDistributor?.find((x) => x.id === d.id);
+      return { id: d.id, name: d.name, openingCustody: op?.custody || 0, assigned: sum('ASSIGNED'), unassigned: sum('UNASSIGNED'), delivered: sum('DELIVERED'), cancelled: sum('CANCELLED'),
+        returnsDeclared: sum('RETURN_DECLARED'), received: sum('RECEIVED_AT_WAREHOUSE'), closingCustody: d.custody, closingReturnPending: d.returnPending, closingCancelled: d.cancelled, closingNotUpdated: d.assigned, unaccounted: d.unaccounted };
+    }).filter((d) => d.openingCustody || d.assigned || d.delivered || d.cancelled || d.returnsDeclared || d.received || d.closingCustody || d.unaccounted);
+    const outstanding = await c.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor FROM parcels p JOIN distributors d ON d.id=p.current_distributor_id
+      WHERE p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING','UNACCOUNTED') ORDER BY d.id, p.current_status, p.tracking_number LIMIT 5000`);
+    return {
+      number: ses.number, businessDate: ses.business_date, timezone: core.getTimezone(), openedAt: start, openedBy: ses.opened_by_name, closedAt: end, closedBy: closedByName,
+      movements: { registered: movements.REGISTERED || 0, assigned: movements.ASSIGNED || 0, unassigned: movements.UNASSIGNED || 0, delivered: movements.DELIVERED || 0, cancelled: movements.CANCELLED || 0,
+        returnsDeclared: movements.RETURN_DECLARED || 0, received: movements.RECEIVED_AT_WAREHOUSE || 0, markedUnaccounted: movements.MARKED_UNACCOUNTED || 0, resolved: movements.UNACCOUNTED_RESOLVED || 0 },
+      opening: { total: opening.total, warehouse: (opening.byStatus.IN_WAREHOUSE || 0) + (opening.byStatus.RETURNED_TO_WAREHOUSE || 0), withDistributors: (opening.byStatus.ASSIGNED || 0) + (opening.byStatus.CANCELLED || 0) + (opening.byStatus.RETURN_PENDING || 0), delivered: opening.byStatus.DELIVERED || 0, unaccounted: opening.byStatus.UNACCOUNTED || 0 },
+      closing: { total: closing.total, warehouse: (closing.byStatus.IN_WAREHOUSE || 0) + (closing.byStatus.RETURNED_TO_WAREHOUSE || 0), withDistributors: (closing.byStatus.ASSIGNED || 0) + (closing.byStatus.CANCELLED || 0) + (closing.byStatus.RETURN_PENDING || 0), delivered: closing.byStatus.DELIVERED || 0, unaccounted: closing.byStatus.UNACCOUNTED || 0 },
+      flow, perDistributor: per, outstanding,
+      reconciled: BUCKETS.every((b) => flow[b].ok) && closing.total === opening.total + (movements.REGISTERED || 0),
+    };
+  }
+  core.closeSession = async (admin, ip) => {
+    const id = await tx(async (c, emit) => {
+      await c.query('LOCK TABLE parcels IN SHARE MODE');
+      const ses = await c.one(`${SESSION_SELECT} WHERE s.closed_at IS NULL FOR UPDATE OF s`);
+      if (!ses) throw NO_SESSION();
+      const at = nowIso();
+      const z = await buildZ(c, ses, at, admin.displayName);
+      await c.query('UPDATE work_sessions SET closed_at=$1, closed_by=$2, z_report=$3 WHERE id=$4', [at, admin.id, JSON.stringify(z), ses.id]);
+      await core.audit(c, admin.id, 'SESSION_CLOSED', { number: ses.number, reconciled: z.reconciled }, ip);
+      emit({ type: 'session' });
+      return ses.id;
+    });
+    return core.getSession(id);
+  };
+  core.getSession = async (id) => {
+    const r = await db.one(`${SESSION_SELECT} WHERE s.id=$1`, [id]);
+    if (!r) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
+    // An open session shows a live (provisional) Z report computed up to now.
+    const z = r.z_report ? JSON.parse(r.z_report) : await db.tx((c) => buildZ(c, r, nowIso(), null));
+    return { ...sessionRow(r), z, provisional: !r.z_report };
+  };
+  core.listSessions = async () => (await db.query(`${SESSION_SELECT} ORDER BY s.number DESC LIMIT 400`)).map((r) => ({ ...sessionRow(r), reconciled: r.z_report ? JSON.parse(r.z_report).reconciled : null }));
+  core.sessionCsv = async (id) => {
+    const { z, provisional } = await core.getSession(id);
+    const L = [];
+    const row = (...v) => L.push(v.map(csvCell).join(','));
+    row(`Z-${String(z.number).padStart(4, '0')}`, z.businessDate, provisional ? 'OPEN (provisional)' : 'CLOSED', z.timezone);
+    row('فتح', z.openedAt, z.openedBy); row('إغلاق', z.closedAt, z.closedBy || '');
+    L.push(''); row('الحركات');
+    for (const [k, l] of [['registered', 'إدخال للمستودع'], ['assigned', 'إسناد'], ['unassigned', 'تراجع عن إسناد'], ['delivered', 'تم التوصيل'], ['cancelled', 'تم الإلغاء'], ['returnsDeclared', 'إعلان مرتجع'], ['received', 'استلام بالمستودع'], ['markedUnaccounted', 'غير محسوم'], ['resolved', 'معالجة غير محسوم']]) row(l, z.movements[k]);
+    L.push(''); row('', 'الافتتاح', 'الإغلاق');
+    for (const [k, l] of [['total', 'إجمالي الطرود'], ['warehouse', 'في المستودع'], ['withDistributors', 'مع الموزعين'], ['delivered', 'تم التوصيل (تراكمي)'], ['unaccounted', 'غير محسوم']]) row(l, z.opening[k], z.closing[k]);
+    L.push(''); row('الموزع', 'عهدة الافتتاح', 'أُسند', 'تم التوصيل', 'تم الإلغاء', 'مرتجع معلن', 'مستلم بالمستودع', 'عهدة الإغلاق', 'غير محسوم');
+    for (const d of z.perDistributor) row(d.name, d.openingCustody, d.assigned, d.delivered, d.cancelled, d.returnsDeclared, d.received, d.closingCustody, d.unaccounted);
+    L.push(''); row('الطرود المتبقية عند الإغلاق'); row('Tracking', 'الموزع', 'الحالة');
+    for (const o of z.outstanding) row(o.tracking, o.distributor, STATUS_AR[o.status]);
+    row(''); row('المطابقة', z.reconciled ? 'OK' : 'MISMATCH');
+    return '\ufeff' + L.join('\r\n');
+  };
+
   // ---------- admin: register & assign ----------
   core.registerParcels = (admin, list, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const out = { registered: 0, duplicates: 0, invalid: 0, results: [] };
     const seen = new Set();
     for (const raw of list) {
@@ -246,14 +355,18 @@ async function createCore(opts = {}) {
       if (seen.has(tn)) { out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE' }); continue; }
       seen.add(tn);
       if (await registerOne(c, admin.id, tn)) { out.registered++; out.results.push({ tracking: tn, result: 'REGISTERED' }); }
-      else { out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE' }); }
+      else {
+        const ex = await getParcel(c, tn); const dn = await distName(c, ex.current_distributor_id);
+        out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE', status: ex.current_status, message: `موجود مسبقاً: ${STATUS_AR[ex.current_status]}${dn ? ' — ' + dn : ''}` });
+      }
     }
     await core.audit(c, admin.id, 'PARCELS_REGISTERED', { registered: out.registered, duplicates: out.duplicates }, ip);
     emit({ type: 'inventory' });
     return out;
   });
 
-  core.assign = (admin, distributorId, list, { dryRun = false, autoRegister = true } = {}, ip) => tx(async (c, emit) => {
+  core.assign = (admin, distributorId, list, { dryRun = false, autoRegister = false } = {}, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const dist = await c.one('SELECT * FROM distributors WHERE id=$1', [distributorId]);
     if (!dist) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
     if (!dist.active) throw new AppError('INACTIVE', 'حساب الموزع غير مفعّل');
@@ -269,7 +382,7 @@ async function createCore(opts = {}) {
       let p = await getParcel(c, tn, !dryRun);
       let registered = false;
       if (!p) {
-        if (!autoRegister) { out.errors++; push(tn, 'UNKNOWN', { message: 'رقم تتبع غير معروف' }); continue; }
+        if (!autoRegister) { out.errors++; push(tn, 'NOT_IN_WAREHOUSE', { message: 'غير مُدخل في المستودع. أدخله أولاً من «إدخال للمستودع»' }); continue; }
         registered = true;
       } else if (['ASSIGNED', 'CANCELLED', 'RETURN_PENDING'].includes(p.current_status)) {
         if (p.current_distributor_id === dist.id) { out.duplicates++; push(tn, 'DUPLICATE', { message: 'مسند لنفس الموزع مسبقاً' }); }
@@ -297,6 +410,7 @@ async function createCore(opts = {}) {
   });
 
   core.unassign = (admin, tracking, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const p = await getParcel(c, normalizeTracking(tracking), true);
     if (!p) throw new AppError('UNKNOWN_TRACKING', 'رقم تتبع غير معروف', 404);
     if (p.current_status !== 'ASSIGNED') throw new AppError('INVALID_STATE', 'يمكن التراجع فقط عن طرد مسند لم يتم تحديثه');
@@ -430,6 +544,7 @@ async function createCore(opts = {}) {
     return strip(await receiveEvaluate(db, tn, expectedDistributorId));
   };
   core.receiveCommit = (admin, items, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const batchId = `RCV-${core.now().getTime().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const out = { batchId, received: 0, rejected: 0, byDistributor: {}, results: [] };
     const seen = new Set();
@@ -458,6 +573,7 @@ async function createCore(opts = {}) {
 
   // ---------- unaccounted ----------
   core.markUnaccounted = (admin, list, note, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const out = { marked: 0, rejected: 0, results: [] };
     for (const raw of list) {
       const tn = normalizeTracking(raw); const p = await getParcel(c, tn, true);
@@ -472,6 +588,7 @@ async function createCore(opts = {}) {
     return out;
   });
   core.resolveUnaccounted = (admin, raw, to, note, ip) => tx(async (c, emit) => {
+    await requireSession(c);
     const tn = normalizeTracking(raw); const p = await getParcel(c, tn, true);
     if (!p) throw new AppError('UNKNOWN_TRACKING', 'رقم تتبع غير معروف', 404);
     if (p.current_status !== 'UNACCOUNTED') throw new AppError('INVALID_STATE', 'الطرد ليس بحالة غير محسوم');
@@ -527,6 +644,27 @@ async function createCore(opts = {}) {
     else if (status) { args.push(status); where.push('p.current_status=$2'); }
     return (await db.query(`SELECT p.tracking_number tracking, p.current_status status, p.updated_at "updatedAt" FROM parcels p WHERE ${where.join(' AND ')} ORDER BY p.updated_at DESC LIMIT 1000`, args))
       .map((r) => ({ ...r, statusAr: STATUS_AR[r.status] }));
+  };
+  // Filtered search (admin): status, distributor (0 = warehouse / none), date range on a chosen date, text.
+  core.queryParcels = async ({ status, distributorId, from, to, dateField = 'updated', q, limit = 200, offset = 0 } = {}) => {
+    const where = ['TRUE']; const args = [];
+    const p = (v) => { args.push(v); return `$${args.length}`; };
+    const statuses = String(status || '').split(',').filter((x) => STATUS_AR[x]);
+    if (statuses.length) where.push(`p.current_status = ANY(${p(statuses)}::text[])`);
+    if (distributorId === 0 || distributorId === '0') where.push('p.current_distributor_id IS NULL');
+    else if (+distributorId) where.push(`p.current_distributor_id = ${p(+distributorId)}`);
+    const col = { updated: 'p.updated_at', registered: 'p.created_at', assigned: '(SELECT assigned_at FROM assignments WHERE id=p.current_assignment_id)' }[dateField] || 'p.updated_at';
+    const tz = core.getTimezone();
+    if (from) where.push(`${col} >= ${p(tzu.localDayRange(tz, from).start)}`);
+    if (to) where.push(`${col} < ${p(tzu.localDayRange(tz, to).end)}`);
+    if (q) where.push(`p.tracking_number ILIKE ${p(likeArg(q))}`);
+    const total = (await db.one(`SELECT COUNT(*)::int n FROM parcels p WHERE ${where.join(' AND ')}`, args)).n;
+    const lim = p(Math.min(+limit || 200, 5000)); const off = p(Math.max(+offset || 0, 0));
+    const parcels = (await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, p.created_at "registeredAt", p.updated_at "updatedAt",
+        (SELECT assigned_at FROM assignments WHERE id=p.current_assignment_id) "assignedAt"
+      FROM parcels p LEFT JOIN distributors d ON d.id=p.current_distributor_id WHERE ${where.join(' AND ')} ORDER BY ${col} DESC NULLS LAST, p.id DESC LIMIT ${lim} OFFSET ${off}`, args))
+      .map((r) => ({ ...r, statusAr: STATUS_AR[r.status] }));
+    return { total, parcels };
   };
   core.listParcelsByStatus = async (status, limit = 500) =>
     (await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, p.updated_at "updatedAt" FROM parcels p LEFT JOIN distributors d ON d.id=p.current_distributor_id WHERE p.current_status=$1 ORDER BY p.updated_at DESC LIMIT $2`, [status, Math.min(+limit || 500, 2000)]))

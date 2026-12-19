@@ -115,7 +115,7 @@ async function adminCookie() { const r = await fetch(BASE + '/api/auth/login', {
     check('receiver: parcel now RETURNED_TO_WAREHOUSE with receipt by admin', rec.status === 'RETURNED_TO_WAREHOUSE' && rec.receipts[0]?.receivedBy === 'المدير');
 
     // ---------- E. reports ----------
-    await A.page.click('.bottom-nav a[data-href="#/reports"]'); await A.page.waitForSelector('h2:has-text("DAILY CLOSING")'); await A.page.waitForSelector('.tbl.report');
+    await A.page.click('.bottom-nav a[data-href="#/reports"]'); await A.page.click('.chip:has-text("تقرير حسب التاريخ")'); await A.page.waitForSelector('h2:has-text("DAILY CLOSING")'); await A.page.waitForSelector('.tbl.report');
     await A.page.screenshot({ path: path.join(SHOTS, '08-report.png'), fullPage: true });
     check('daily report marked reconciled', /الأرقام متطابقة/.test(await A.page.textContent('main')));
     // RTL sanity

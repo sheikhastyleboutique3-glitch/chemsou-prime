@@ -1,7 +1,9 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, debounce, download, beep } from './util.js';
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { timeline } from './dist.js';
+import { pushScanHandler, toLatinTracking } from './hid.js';
+import { sessionBanner, sessionsListView } from './session.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -12,15 +14,15 @@ const table = (head, rows, cls = '') => h('div', { class: 'tbl-wrap' }, h('table
 export async function homeView(root) {
   const holder = h('div'); root.append(holder);
   async function load() {
-    const d = await get('/api/admin/dashboard');
-    clear(holder).append(
+    const [d, banner] = await Promise.all([get('/api/admin/dashboard'), sessionBanner({ onChange: load })]);
+    clear(holder).append(banner,
       h('div', { class: 'stats' },
         stat('إجمالي الطرود', d.total, 'hl'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
         stat('تم التوصيل', d.delivered, 'good', '#/list/DELIVERED'), stat('تم الإلغاء', d.cancelled, 'warn', '#/list/CANCELLED'),
         stat('مرتجعات بانتظار الاستلام', d.returnPending, 'bad', '#/list/RETURN_PENDING'), stat('المرتجعات المستلمة', d.returned, 'good', '#/list/RETURNED_TO_WAREHOUSE'),
         stat('طرود غير محسومة', d.unaccounted, d.unaccounted ? 'bad' : '', '#/list/UNACCOUNTED')),
       h('p', { class: 'muted' }, `المخزون الفعلي بالمستودع: ${d.physicalWarehouse} · العهدة الفعلية عند الموزعين: ${d.withDistributors} · المجموع يطابق: ${d.total}`),
-      h('div', { class: 'quick' }, [['👥', 'إدارة الموزعين', '#/distributors'], ['📦', 'توزيع الطرود', '#/assign'], ['📥', 'RECEIVER – استلام المرتجعات', '#/receiver'], ['🔎', 'البحث عن Tracking', '#/search'], ['📊', 'التقارير اليومية', '#/reports'], ['🧾', 'سجل العمليات', '#/log']]
+      h('div', { class: 'quick' }, [['📥', '1. إدخال للمستودع', '#/stockin'], ['📦', '2. توزيع الطرود', '#/assign'], ['↩️', '3. RECEIVER – استلام المرتجعات', '#/receiver'], ['👥', 'إدارة الموزعين', '#/distributors'], ['🔎', 'البحث والفلاتر', '#/search'], ['📊', 'الجلسات وتقارير Z', '#/reports'], ['🧾', 'سجل العمليات', '#/log'], ['🏷️', 'طباعة ملصقات', '#/labels']]
         .map(([i, t, href]) => h('a', { class: 'quick-item', href }, h('span', { class: 'qi' }, i), t))),
       h('h3', null, 'الموزعون'),
       table(['الموزع', 'في العهدة', 'غير محسوم', 'الحالة'], d.perDistributor.map((x) => h('tr', { class: 'click', onClick: () => { location.hash = `#/distributor/${x.id}`; } }, h('td', null, x.name), h('td', null, x.custody), h('td', null, x.unaccounted), h('td', null, x.active ? 'مفعّل' : 'موقوف')))));
@@ -74,6 +76,7 @@ export async function distributorView(root, id) {
       h('h3', null, `الطرود في العهدة (${parcels.length})`),
       parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);
         return h('label', { class: 'list-item' }, cb, h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), statusBadge(p.status)); })) : h('p', { class: 'muted' }, 'لا توجد طرود في العهدة'),
+      parcels.length ? h('button', { class: 'btn', onClick: () => { const all = [...checks.values()].every((c) => c.checked); checks.forEach((c) => { c.checked = !all; }); } }, '☑ اختيار الكل / إلغاء') : null,
       parcels.length ? h('button', { class: 'btn bad', onClick: async () => {
         const sel = [...checks].filter(([, c]) => c.checked).map(([t]) => t); if (!sel.length) return toast('حدد طروداً أولاً', 'warn');
         const note = await askNote(`تحديد ${sel.length} طرد كغير محسوم`); if (note === undefined) return;
@@ -103,7 +106,7 @@ export async function assignView(root) {
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
   const distName = () => active.find((d) => d.id === selected)?.name || '—';
   const paintCounters = () => counters.forEach((el) => { clear(el).append(h('div', null, 'الموزع: ', h('strong', null, distName())), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُسند', S.assigned, 'good'), stat('مكرر', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))); });
-  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? (r.newlyRegistered ? 'أُسند (سُجّل جديداً)' : 'أُسند') : r.result)),
+  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? 'أُسند' : r.result)),
     r.result === 'ASSIGNED' ? h('button', { class: 'btn small', onClick: async () => { try { await post('/api/admin/unassign', { tracking: r.tracking }); r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; paintCounters(); paintLog(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تراجع') : null)));
   const paintChips = () => clear(chipBox).append(...active.map((d) => h('button', { class: `chip ${d.id === selected ? 'on' : ''}`, onClick: () => { selected = d.id; sessionStorage.setItem('cp_assign_dist', d.id); paintChips(); paintCounters(); } }, d.name)));
   const needDist = () => { if (!selected) { toast('اختر الموزع أولاً', 'warn'); return false; } return true; };
@@ -122,18 +125,20 @@ export async function assignView(root) {
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const paste = h('textarea', { class: 'input mono', rows: '5', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (كل رقم في سطر أو مفصولة بمسافة/فاصلة)' });
   const preview = h('div');
-  const parsePaste = () => paste.value.split(/[\s,;]+/).filter(Boolean);
+  const parsePaste = () => toLatinTracking(paste.value).split(/[\s,;]+/).filter(Boolean);
 
-  root.append(h('h2', null, 'توزيع الطرود'), h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
+  const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
+  root.append(h('h2', null, 'توزيع الطرود'), banner, h('div', { class: 'notice' }, 'يمكن توزيع الطرود المُدخلة للمستودع فقط. ', h('a', { href: '#/stockin' }, '← إدخال للمستودع')), h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { if (!needDist()) return; await openScanner({ title: `إسناد إلى ${distName()}`, continuous: true, extra: mkCounters(), onCode: assignOne }); paintCounters(); toast(`انتهت الجلسة: أُسند ${S.assigned} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!needDist() || !manual.value.trim()) return; const r = await assignOne(manual.value.trim()); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!needDist() || !v) return; const r = await assignOne(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
     h('h3', null, 'لصق قائمة'), paste,
     h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn', onClick: async () => { if (!needDist()) return; const list = parsePaste(); if (!list.length) return;
-        try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة'),
-      h('button', { class: 'btn', onClick: async () => { const list = parsePaste(); if (!list.length) return; try { const r = await post('/api/admin/parcels/register', { trackingNumbers: list }); toast(`سُجّل ${r.registered} طرد في المستودع، مكرر ${r.duplicates}، غير صالح ${r.invalid}`, 'ok', 5000); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تسجيل في المستودع فقط')),
+        try { const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list, dryRun: true }); showPreview(r, list); } catch (e) { toast(errMsg(e), 'err'); } } }, 'معاينة')),
     preview, h('h3', null, 'سجل الجلسة'), logBox,
-    h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'));
+    h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn', onClick: () => { Object.assign(S, { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] }); paintCounters(); paintLog(); toast('بدأت جلسة جديدة', 'ok'); } }, 'إنهاء الجلسة وبدء جديدة'),
+      h('button', { class: 'btn', onClick: () => { const list = S.log.filter((r) => r.result === 'ASSIGNED').map((r) => r.tracking); if (!list.length) return toast('لا توجد طرود مسندة في هذه الجلسة', 'warn'); sessionStorage.setItem('cp_label_queue', JSON.stringify([...new Set(list)])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصقات هذه الجلسة')));
 
   function showPreview(r, list) {
     const bad = r.results.filter((x) => x.result !== 'WILL_ASSIGN');
@@ -142,6 +147,12 @@ export async function assignView(root) {
       h('button', { class: 'btn primary', disabled: r.assigned === 0, onClick: async () => { try { const f = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: list }); S.scanned += f.scanned; S.assigned += f.assigned; S.duplicates += f.duplicates; S.errors += f.errors; S.log.unshift(...f.results.reverse()); paintCounters(); paintLog(); clear(preview); paste.value = ''; toast(`أُسند ${f.assigned} طرد إلى ${f.distributorName}`, 'ok'); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تأكيد الإسناد')));
   }
   paintChips(); paintCounters(); paintLog();
+  // Bluetooth/USB scanner: each scan is assigned immediately, same as the camera
+  const release = pushScanHandler(async (raw) => {
+    if (!needDist()) { beep('err'); return; }
+    const r = await assignOne(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 2500);
+  });
+  return { dispose: release };
 }
 
 // ============ RECEIVER ============
@@ -188,15 +199,18 @@ export async function receiverView(root) {
         r.rejected ? h('div', { class: 'notice bad' }, `${r.rejected} طرد لم يُستلم:`, r.results.filter((x) => x.result !== 'RECEIVED').map((x) => h('div', null, mono(x.tracking), ' — ', x.message || x.result))) : null), [{ label: 'حسناً', value: 'ok', cls: 'primary' }]);
     } catch (e) { toast(errMsg(e), 'err'); }
   } }, '✔ تأكيد الجلسة واستلام الطرود');
-  root.append(h('h2', null, 'RECEIVER – استلام المرتجعات'),
+  const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
+  root.append(h('h2', null, 'RECEIVER – استلام المرتجعات'), banner,
     h('label', null, 'الموزع المتوقع (اختياري، لتنبيهك إذا كان الطرد لموزع آخر)'),
     h('select', { class: 'input', onChange: (e) => { expected = e.target.value; } }, h('option', { value: '' }, 'أي موزع'), distributors.map((d) => h('option', { value: d.id }, d.name))),
     mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'RECEIVER', continuous: true, extra: mkCounters(), onCode }); paint(); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = manual.value.trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
     h('div', { class: 'notice' }, 'لا يتغير المخزون إلا بعد الضغط على «تأكيد الجلسة». القائمة محفوظة على هذا الجهاز حتى تؤكدها.'),
     listBox, commitBtn);
   paint();
+  const release = pushScanHandler(async (raw) => { const r = await onCode(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 3000); });
+  return { dispose: release };
 }
 
 // ============ SEARCH ============
@@ -211,11 +225,53 @@ export async function searchView(root, tn) {
   const suggest = debounce(async () => { const q = input.value.trim(); clear(sug); if (q.length < 3) return; try { const { results } = await get(`/api/admin/search?q=${encodeURIComponent(q)}`); sug.append(h('div', { class: 'list' }, results.map((r) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(r.tracking)}` }, mono(r.tracking), r.distributor || '', statusBadge(r.status))))); } catch { /* ignore */ } }, 300);
   input.addEventListener('input', suggest);
   root.append(h('h2', null, 'البحث عن Tracking'),
-    h('form', { class: 'row gap', onSubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v) location.hash = `#/search/${encodeURIComponent(v)}`; } }, input, h('button', { class: 'btn primary' }, 'بحث'),
+    h('form', { class: 'row gap', onSubmit: (e) => { e.preventDefault(); const v = toLatinTracking(input.value).trim(); if (v) location.hash = `#/search/${encodeURIComponent(v)}`; } }, input, h('button', { class: 'btn primary' }, 'بحث'),
       h('button', { class: 'btn', type: 'button', onClick: () => openScanner({ title: 'بحث', continuous: false, onCode: async (c) => { location.hash = `#/search/${encodeURIComponent(c)}`; return { kind: 'ok', message: 'تم' }; } }) }, '📷')),
-    sug, out);
+    sug, out, filtersPanel());
   if (tn) await show(tn);
+  return { dispose: pushScanHandler((raw) => { location.hash = `#/search/${encodeURIComponent(toLatinTracking(raw))}`; }) };
 }
+// Advanced search with filters (status, distributor / warehouse, date range, text) + count, CSV and labels.
+function filtersPanel() {
+  const F = (() => { try { return JSON.parse(sessionStorage.getItem('cp_filters') || '{}'); } catch { return {}; } })();
+  F.status = F.status || []; F.dateField = F.dateField || 'updated';
+  const res = h('div'); let offset = 0; let lastQs = '';
+  const distSel = h('select', { class: 'input' }, h('option', { value: '' }, 'كل الموزعين والمستودع'), h('option', { value: '0' }, 'المستودع (بدون موزع)'));
+  get('/api/admin/distributors').then(({ distributors }) => { for (const d of distributors) distSel.append(h('option', { value: d.id, selected: String(F.distributorId) === String(d.id) }, d.name)); if (F.distributorId === '0') distSel.value = '0'; });
+  const chips = h('div', { class: 'chips' });
+  const paintChips = () => clear(chips).append(...Object.keys(STATUS).map((st) => h('button', { type: 'button', class: `chip ${F.status.includes(st) ? 'on' : ''}`, onClick: () => { F.status = F.status.includes(st) ? F.status.filter((x) => x !== st) : [...F.status, st]; paintChips(); } }, STATUS[st][0])));
+  const dateField = h('select', { class: 'input' }, [['updated', 'آخر تحديث'], ['registered', 'تاريخ الإدخال للمستودع'], ['assigned', 'تاريخ الإسناد']].map(([v, l]) => h('option', { value: v, selected: F.dateField === v }, l)));
+  const from = h('input', { type: 'date', class: 'input', value: F.from || '' }); const to = h('input', { type: 'date', class: 'input', value: F.to || '' });
+  const q = h('input', { class: 'input mono', dir: 'ltr', placeholder: 'جزء من رقم التتبع', value: F.q || '' });
+  const qs = (limit, off) => { const p = new URLSearchParams(); if (F.status.length) p.set('status', F.status.join(',')); if (distSel.value !== '') p.set('distributorId', distSel.value); p.set('dateField', dateField.value); if (from.value) p.set('from', from.value); if (to.value) p.set('to', to.value); if (q.value.trim()) p.set('q', toLatinTracking(q.value).trim()); p.set('limit', limit); p.set('offset', off); return p.toString(); };
+  async function run(more = false) {
+    Object.assign(F, { distributorId: distSel.value, dateField: dateField.value, from: from.value, to: to.value, q: q.value }); sessionStorage.setItem('cp_filters', JSON.stringify(F));
+    if (!more) { offset = 0; clear(res); }
+    try {
+      lastQs = qs(5000, 0);
+      const r = await get(`/api/admin/query?${qs(100, offset)}`);
+      if (!more) res.append(h('div', { class: 'row between wrap' }, h('strong', { class: 'result-count' }, `النتائج: ${r.total} طرد`),
+        h('div', { class: 'row gap' },
+          h('button', { class: 'btn small', onClick: async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; }; download('parcels.csv', '\ufeff' + [['Tracking', 'الحالة', 'الموزع', 'تاريخ الإدخال', 'تاريخ الإسناد', 'آخر تحديث'].map(cell).join(','), ...all.map((p) => [p.tracking, p.statusAr, p.distributor || 'المستودع', p.registeredAt, p.assignedAt || '', p.updatedAt].map(cell).join(','))].join('\r\n')); } }, '⬇ CSV'),
+          h('button', { class: 'btn small', onClick: async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; sessionStorage.setItem('cp_label_queue', JSON.stringify(all.map((p) => p.tracking))); location.hash = '#/labels'; } }, '🏷️ ملصقات'))),
+        h('div', { class: 'list results' }));
+      const list = res.querySelector('.results');
+      list.append(...r.parcels.map((p) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking), h('span', { class: 'small muted' }, p.distributor || 'المستودع'), statusBadge(p.status))));
+      offset += r.parcels.length;
+      res.querySelector('.more')?.remove();
+      if (offset < r.total) res.append(h('button', { class: 'btn more', onClick: () => run(true) }, `عرض المزيد (${r.total - offset} متبقي)`));
+    } catch (e) { res.append(h('div', { class: 'notice bad' }, errMsg(e))); }
+  }
+  paintChips();
+  return h('div', { class: 'card filters' }, h('h3', null, 'بحث متقدم بالفلاتر'),
+    h('label', { class: 'muted small' }, 'الحالة (اختر واحدة أو أكثر)'), chips,
+    h('label', { class: 'muted small' }, 'الموزع'), distSel,
+    h('label', { class: 'muted small' }, 'التاريخ'), dateField, h('div', { class: 'row gap' }, h('span', { class: 'small' }, 'من'), from, h('span', { class: 'small' }, 'إلى'), to), q,
+    h('div', { class: 'row gap' }, h('button', { class: 'btn primary', onClick: () => run() }, '🔎 بحث'),
+      h('button', { class: 'btn', onClick: () => { F.status = []; distSel.value = ''; from.value = ''; to.value = ''; q.value = ''; dateField.value = 'updated'; paintChips(); clear(res); sessionStorage.removeItem('cp_filters'); } }, 'مسح الفلاتر')),
+    res);
+}
+
 function parcelCard(d, reload) {
   const row = (l, v) => h('div', { class: 'kv' }, h('span', { class: 'muted' }, l), h('span', null, v ?? '—'));
   const act = async (fn) => { try { await fn(); reload(); } catch (e) { toast(errMsg(e), 'err'); } };
@@ -223,6 +279,7 @@ function parcelCard(d, reload) {
     row('المسؤول الحالي', d.responsible), row('آخر موزع', d.lastDistributor), row('الموقع الحالي', { WAREHOUSE: 'المستودع', DISTRIBUTOR: 'عهدة الموزع', CUSTOMER: 'سُلّم للزبون', UNKNOWN: 'غير معروف' }[d.custody]),
     row('تاريخ التسجيل', fmt(d.registeredAt)), row('تاريخ الإسناد', fmt(d.assignedAt)), row('تاريخ التوصيل', fmt(d.deliveredAt)), row('تاريخ الإلغاء', fmt(d.cancelledAt)), row('تاريخ إعلان المرتجع', fmt(d.returnDeclaredAt)), row('تاريخ الاستلام الفعلي', fmt(d.receivedAt))),
     h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn', onClick: () => { sessionStorage.setItem('cp_label_queue', JSON.stringify([d.tracking])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصق'),
       d.status === 'ASSIGNED' ? h('button', { class: 'btn', onClick: async () => { if (await confirmBox('تراجع عن الإسناد', 'سيعود الطرد إلى المستودع.')) act(() => post('/api/admin/unassign', { tracking: d.tracking })); } }, 'تراجع عن الإسناد') : null,
       ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'].includes(d.status) ? h('button', { class: 'btn bad', onClick: async () => { const n = await askNote('تحديد كغير محسوم'); if (n !== undefined) act(() => post('/api/admin/unaccounted', { trackingNumbers: [d.tracking], note: n })); } }, 'تحديد كغير محسوم') : null,
       d.status === 'UNACCOUNTED' ? [h('button', { class: 'btn', onClick: async () => { const n = await askNote('وُجد مع الموزع'); if (n !== undefined) act(() => post('/api/admin/unaccounted/resolve', { tracking: d.tracking, to: 'ASSIGNED', note: n })); } }, 'إعادته لعهدة الموزع'),
@@ -233,6 +290,14 @@ function parcelCard(d, reload) {
 
 // ============ REPORTS ============
 export async function reportsView(root) {
+  const tab = sessionStorage.getItem('cp_reports_tab') || 'z';
+  const box = h('div');
+  const setTab = (t) => { sessionStorage.setItem('cp_reports_tab', t); clear(root); reportsView(root); };
+  root.append(h('div', { class: 'chips noprint' }, h('button', { class: `chip ${tab === 'z' ? 'on' : ''}`, onClick: () => setTab('z') }, 'الجلسات وتقارير Z'), h('button', { class: `chip ${tab === 'day' ? 'on' : ''}`, onClick: () => setTab('day') }, 'تقرير حسب التاريخ')), box);
+  if (tab === 'z') { box.append(h('h2', null, 'الجلسات اليومية – تقارير Z'), await sessionBanner({ onChange: () => setTab('z') })); await sessionsListView(box); return; }
+  return dailyReportView(box);
+}
+async function dailyReportView(root) {
   const holder = h('div'); root.append(holder);
   let date = sessionStorage.getItem('cp_report_date') || null; let tab = 'delivered';
   const { today, closings } = await get('/api/admin/reports'); date = date || today;
@@ -291,9 +356,19 @@ export async function settingsView(root) {
     h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
     h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
     h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
-    passwordForm(), h('h3', null, 'سجل التدقيق'),
+    scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
     h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
 }
+// Pair the Bluetooth scanner with the phone (Android Settings > Bluetooth), set it to keyboard/HID mode, then test here.
+export function scannerTestCard() {
+  const out = h('div', { class: 'mono big-tn' }, '—');
+  const box = h('div', { class: 'card' }, h('h3', null, 'اختبار قارئ البلوتوث / USB'),
+    h('p', { class: 'muted' }, 'اربط القارئ بالهاتف من إعدادات البلوتوث في أندرويد (وضع لوحة المفاتيح HID)، ثم امسح أي باركود أو QR هنا دون الضغط على أي حقل.'), out);
+  const release = pushScanHandler((raw) => { out.textContent = toLatinTracking(raw); beep('ok'); });
+  new MutationObserver((_, mo) => { if (!box.isConnected) { release(); mo.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
+  return box;
+}
+
 export function passwordForm() {
   const o = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الحالية', autocomplete: 'current-password', required: '' });
   const n = h('input', { type: 'password', class: 'input', placeholder: 'كلمة المرور الجديدة (8 أحرف على الأقل)', autocomplete: 'new-password', minlength: '8', required: '' });

@@ -44,6 +44,17 @@ Android Chrome only allows camera access on `https://` (or `localhost`). Render 
 
 Backup: in Neon, use *Branches* / point-in-time restore, or run `pg_dump "$DATABASE_URL" > backup.sql`.
 
+## Daily workflow
+
+1. **Open the day's session** (home screen → «فتح جلسة اليوم»). Warehouse intake, assignment and RECEIVER need an open session. Distributors are never blocked.
+2. **إدخال للمستودع:** scan every parcel that arrives (camera, Bluetooth scanner, manual entry or paste). Only parcels taken in can be assigned.
+3. **توزيع:** choose a distributor and scan.
+4. **Distributors** see their own parcels with status filters. They can act on one parcel, or select several (select all, scan, or manual entry), see how many are selected, and apply «تم التوصيل / تم الإلغاء / مرتجع» to all of them.
+5. **RECEIVER:** scan physically returned parcels.
+6. **Close the session** to issue a numbered, permanent **Z report**: movements, stock at opening and closing, a per-distributor breakdown, parcels still out, and a per-status check that opening + in − out = closing.
+
+Other features: filtered search (status, distributor / warehouse, date range, text) with CSV export; Bluetooth/USB keyboard-mode scanners (Arabic and AZERTY layouts handled); label printing (Code 128 + QR) on Bluetooth LE ESC/POS printers or system print; automatic app reload after each deploy, and an in-app notice when a newer APK is published.
+
 ## Status model
 
 | Status | Meaning | Physical custody |
@@ -82,8 +93,10 @@ Allowed transitions are stored in the `status_transitions` table, and a trigger 
 ## Tests
 
 ```bash
-npm test                 # 20 tests: full 200-parcel scenario, permissions, DB integrity, concurrency, HTTP security, SSE scoping, pg driver
+npm test                 # 24 tests: full 200-parcel scenario, permissions, DB integrity, concurrency, HTTP security, SSE scoping, pg driver
 CHROME_PATH=/path/to/chrome npm run test:e2e   # 27 real-browser checks (below)
+CHROME_PATH=… node test/e2e/e2e-hw.js          # 33 checks: Bluetooth scanners, labels/printing, auto-update, multi-select
+CHROME_PATH=… node test/e2e/e2e-flow.js        # 19 checks: sessions/Z report, intake-first, filters, phone width
 ```
 
 The browser test starts the real server with the 200-parcel demo data. It feeds **real Code 128 barcode video** to Chromium's camera through `--use-file-for-fake-video-capture`, so the full camera → decoder → API pipeline runs. It checks: continuous admin scanning with no duplicate assignments, distributor scan of an own parcel vs another distributor's parcel, the three action buttons, delivery, the offline queue and sync, RECEIVER, the reconciled daily report, RTL, and access control. Demo data only: `DATA_DIR=/tmp/demo npm run seed:demo` (local PGlite; refuses to overwrite an existing DB).

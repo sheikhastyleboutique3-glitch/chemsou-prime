@@ -19,6 +19,8 @@ const q = (arr) => arr.map((s) => `'${s}'`).join(',');
 const IMMUTABLE = ['parcel_events', 'assignments', 'warehouse_receipts', 'daily_closings', 'audit_log'];
 
 const SCHEMA = `
+CREATE OR REPLACE FUNCTION cp_immutable_stmt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION '% cannot be truncated', TG_TABLE_NAME; END $$;
 CREATE TABLE IF NOT EXISTS distributors (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
@@ -135,6 +137,34 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ip TEXT
 );
 
+-- Daily work session (like a POS "Z report"): one open session at a time; once closed it can never change.
+CREATE TABLE IF NOT EXISTS work_sessions (
+  id SERIAL PRIMARY KEY,
+  number INTEGER NOT NULL UNIQUE,
+  business_date TEXT NOT NULL,
+  opened_at TEXT NOT NULL,
+  opened_by INTEGER NOT NULL REFERENCES users(id),
+  opening_snapshot TEXT NOT NULL,
+  closed_at TEXT,
+  closed_by INTEGER REFERENCES users(id),
+  z_report TEXT,
+  CONSTRAINT session_close_complete CHECK ((closed_at IS NULL) = (closed_by IS NULL) AND (closed_at IS NULL) = (z_report IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_one_open_session ON work_sessions ((TRUE)) WHERE closed_at IS NULL;
+
+CREATE OR REPLACE FUNCTION cp_session_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'work sessions cannot be deleted'; END IF;
+  IF OLD.closed_at IS NOT NULL THEN RAISE EXCEPTION 'closed session is immutable'; END IF;
+  IF NEW.number <> OLD.number OR NEW.opened_at <> OLD.opened_at OR NEW.opened_by <> OLD.opened_by
+     OR NEW.opening_snapshot <> OLD.opening_snapshot OR NEW.business_date <> OLD.business_date THEN
+    RAISE EXCEPTION 'session opening data is immutable';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_session_guard BEFORE UPDATE OR DELETE ON work_sessions FOR EACH ROW EXECUTE FUNCTION cp_session_guard();
+CREATE OR REPLACE TRIGGER trg_session_no_truncate BEFORE TRUNCATE ON work_sessions FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable_stmt();
+
 CREATE OR REPLACE FUNCTION cp_check_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM status_transitions WHERE from_status = OLD.current_status AND to_status = NEW.current_status) THEN
@@ -157,6 +187,8 @@ CREATE OR REPLACE TRIGGER trg_parcel_tracking_immutable BEFORE UPDATE OF trackin
 
 CREATE OR REPLACE FUNCTION cp_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION '% is immutable', TG_TABLE_NAME; END $$;
+CREATE OR REPLACE FUNCTION cp_immutable_stmt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION '% cannot be truncated', TG_TABLE_NAME; END $$;
 ${IMMUTABLE.map((t) => `CREATE OR REPLACE TRIGGER trg_${t}_immutable BEFORE UPDATE OR DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION cp_immutable();
 CREATE OR REPLACE TRIGGER trg_${t}_no_truncate BEFORE TRUNCATE ON ${t} FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable();`).join('\n')}
 `;

@@ -12,7 +12,7 @@ function asyncSafe(r) {
   return r;
 }
 
-function createApp(core, { secureCookies = false } = {}) {
+function createApp(core, { secureCookies = false, version = 'dev', apkInfo = async () => null } = {}) {
   const app = asyncSafe(express());
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -22,7 +22,7 @@ function createApp(core, { secureCookies = false } = {}) {
     res.set({
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-      'Permissions-Policy': 'camera=(self), geolocation=(), microphone=()',
+      'Permissions-Policy': 'camera=(self), bluetooth=(self), geolocation=(), microphone=()',
     });
     next();
   });
@@ -52,6 +52,9 @@ function createApp(core, { secureCookies = false } = {}) {
 
   // ---- health (used by Render; no auth, no data) ----
   app.get('/api/health', async (req, res) => { await core.db.query('SELECT 1'); res.json({ ok: true }); });
+
+  // ---- version (auto-update checks; no auth, no data) ----
+  app.get('/api/version', async (req, res) => { res.json({ version, apk: await apkInfo().catch(() => null) }); });
 
   // ---- auth ----
   app.post('/api/auth/login', async (req, res) => {
@@ -107,7 +110,7 @@ function createApp(core, { secureCookies = false } = {}) {
   ad.get('/distributors/:id/parcels', async (req, res) => res.json({ parcels: await core.parcelsByDistributor(+req.params.id, req.query.status) }));
   ad.get('/distributors/:id/activity', async (req, res) => res.json({ events: await core.eventLog({ distributorId: +req.params.id, limit: req.query.limit || 200 }) }));
   ad.post('/parcels/register', async (req, res) => res.json(await core.registerParcels(req.user, list(req.body?.trackingNumbers), req.ip)));
-  ad.post('/assign', async (req, res) => res.json(await core.assign(req.user, +req.body?.distributorId, list(req.body?.trackingNumbers), { dryRun: !!req.body?.dryRun, autoRegister: req.body?.autoRegister !== false }, req.ip)));
+  ad.post('/assign', async (req, res) => res.json(await core.assign(req.user, +req.body?.distributorId, list(req.body?.trackingNumbers), { dryRun: !!req.body?.dryRun } /* parcels must be taken into the warehouse first */, req.ip)));
   ad.post('/unassign', async (req, res) => res.json(await core.unassign(req.user, req.body?.tracking, req.ip)));
   ad.post('/receive/check', async (req, res) => res.json(await core.receiveCheck(req.user, req.body?.tracking, req.body?.expectedDistributorId)));
   ad.post('/receive/commit', async (req, res) => res.json(await core.receiveCommit(req.user, list(req.body?.items, 2000), req.ip)));
@@ -127,6 +130,19 @@ function createApp(core, { secureCookies = false } = {}) {
     res.send(await core.reportCsv(d));
   });
   ad.post('/reports/:date/close', async (req, res) => res.json(await core.closeDay(req.user, dateParam(req.params.date), req.ip)));
+  ad.get('/session', async (req, res) => res.json({ session: await core.currentSession() }));
+  ad.post('/session/open', async (req, res) => res.json(await core.openSession(req.user, req.ip)));
+  ad.post('/session/close', async (req, res) => res.json(await core.closeSession(req.user, req.ip)));
+  ad.get('/sessions', async (req, res) => res.json({ sessions: await core.listSessions() }));
+  ad.get('/sessions/:id', async (req, res) => res.json(await core.getSession(+req.params.id)));
+  ad.get('/sessions/:id/csv', async (req, res) => {
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="z-report-${+req.params.id}.csv"` });
+    res.send(await core.sessionCsv(+req.params.id));
+  });
+  ad.get('/query', async (req, res) => {
+    const d = (x) => (x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : undefined);
+    res.json(await core.queryParcels({ status: req.query.status, distributorId: req.query.distributorId, from: d(req.query.from), to: d(req.query.to), dateField: req.query.dateField, q: req.query.q, limit: req.query.limit, offset: req.query.offset }));
+  });
   ad.get('/settings', async (req, res) => res.json({ timezone: core.getTimezone() }));
   ad.put('/settings', async (req, res) => { if (req.body?.timezone) await core.setTimezone(req.user, req.body.timezone, req.ip); res.json({ timezone: core.getTimezone() }); });
   app.use('/api/admin', ad);

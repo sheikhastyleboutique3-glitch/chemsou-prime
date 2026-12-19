@@ -1,0 +1,55 @@
+import { h, clear, toast, beep } from './util.js';
+import { post, NetError } from './api.js';
+import { openScanner } from './scanner.js';
+import { pushScanHandler, toLatinTracking } from './hid.js';
+import { sessionBanner } from './session.js';
+
+// Warehouse intake: every parcel is scanned into the warehouse first (IN_WAREHOUSE); only then can it be assigned.
+const stat = (label, value, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'num' }, value), h('div', { class: 'lbl' }, label));
+
+export async function stockinView(root) {
+  const S = { scanned: 0, added: 0, duplicates: 0, errors: 0, log: [] };
+  const counters = []; const logBox = h('div', { class: 'list' });
+  const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
+  const paint = () => {
+    counters.forEach((el) => clear(el).append(h('strong', null, 'إدخال للمستودع'), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُدخل', S.added, 'good'), stat('موجود مسبقاً', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))));
+    clear(logBox).append(...S.log.slice(0, 300).map((r) => h('div', { class: `list-item r-${r.result === 'REGISTERED' ? 'ASSIGNED' : r.result}` }, h('span', { class: 'mono' }, r.tracking), h('span', { class: 'muted small' }, r.message || (r.result === 'REGISTERED' ? 'أُدخل للمستودع' : r.result)))));
+  };
+  async function addOne(raw) {
+    const code = toLatinTracking(raw).trim(); S.scanned++;
+    try {
+      const r = await post('/api/admin/parcels/register', { trackingNumbers: [code] });
+      const it = r.results[0]; S.log.unshift(it);
+      if (it.result === 'REGISTERED') { S.added++; paint(); return { kind: 'ok', message: 'أُدخل للمستودع' }; }
+      if (it.result === 'DUPLICATE') { S.duplicates++; paint(); return { kind: 'dup', message: it.message || 'موجود مسبقاً' }; }
+      S.errors++; paint(); return { kind: 'err', message: 'رقم تتبع غير صالح' };
+    } catch (e) {
+      S.errors++; const message = e instanceof NetError ? 'لا يوجد اتصال — لم يُسجَّل' : e.message;
+      S.log.unshift({ tracking: code, result: 'ERROR', message }); paint(); return { kind: 'err', message };
+    }
+  }
+  const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
+  const paste = h('textarea', { class: 'input mono', rows: '4', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (سطر لكل رقم)' });
+  const bannerBox = h('div');
+  const loadBanner = async () => clear(bannerBox).append(await sessionBanner({ compact: true, onChange: loadBanner }));
+  root.append(h('h2', null, 'إدخال الطرود للمستودع'), bannerBox,
+    h('div', { class: 'notice' }, 'الخطوة الأولى: امسح كل طرد يصل إلى المستودع. بعدها يمكن توزيعه على الموزعين.'),
+    mkCounters(),
+    h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'إدخال للمستودع', continuous: true, extra: mkCounters(), onCode: addOne }); paint(); toast(`انتهت الجلسة: أُدخل ${S.added} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!manual.value.trim()) return; const r = await addOne(manual.value); beep(r.kind); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إدخال')),
+    h('h3', null, 'لصق قائمة'), paste,
+    h('button', { class: 'btn', onClick: async () => {
+      const list = toLatinTracking(paste.value).split(/[\s,;]+/).filter(Boolean); if (!list.length) return;
+      try {
+        const r = await post('/api/admin/parcels/register', { trackingNumbers: list });
+        S.scanned += list.length; S.added += r.registered; S.duplicates += r.duplicates; S.errors += r.invalid; S.log.unshift(...r.results.reverse()); paint(); paste.value = '';
+        toast(`أُدخل ${r.registered} طرد، موجود مسبقاً ${r.duplicates}، غير صالح ${r.invalid}`, 'ok', 5000);
+      } catch (e) { toast(e.message, 'err'); }
+    } }, 'إدخال القائمة'),
+    h('div', { class: 'row gap wrap' },
+      h('a', { class: 'btn primary', href: '#/assign' }, '← الخطوة التالية: توزيع الطرود'),
+      h('button', { class: 'btn', onClick: () => { const list = S.log.filter((r) => r.result === 'REGISTERED').map((r) => r.tracking); if (!list.length) return toast('لم يُدخل أي طرد بعد', 'warn'); sessionStorage.setItem('cp_label_queue', JSON.stringify([...new Set(list)])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصقات المُدخلة')),
+    h('h3', null, 'سجل الإدخال'), logBox);
+  await loadBanner(); paint();
+  return { dispose: pushScanHandler(async (raw) => { const r = await addOne(raw); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 2500); }) };
+}

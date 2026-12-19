@@ -2,6 +2,11 @@ import { h, clear, state, toast, debounce, EVENT_AR, $ } from './util.js';
 import { get, post, setUnauthorizedHandler, onConnectivity, onRealtime, startRealtime, stopRealtime, flushQueue, queued, onQueueChange, wipeLocalUserData } from './api.js';
 import * as D from './dist.js';
 import * as A from './admin.js';
+import { labelsView } from './labels.js';
+import { resetScanHandlers } from './hid.js';
+import { startUpdateChecks, checkForUpdate } from './update.js';
+import { stockinView } from './stockin.js';
+import { zReportView } from './session.js';
 
 const app = $('#app');
 let view = null; // current view handle {refresh, dispose}
@@ -47,7 +52,7 @@ setUnauthorizedHandler(() => { if (state.user) { state.user = null; stopRealtime
 
 // ---------------- shell ----------------
 const NAV = {
-  ADMIN: [['🏠', 'الرئيسية', '#/'], ['👥', 'الموزعون', '#/distributors'], ['📦', 'توزيع', '#/assign'], ['📥', 'RECEIVER', '#/receiver'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
+  ADMIN: [['🏠', 'الرئيسية', '#/'], ['📥', 'إدخال', '#/stockin'], ['📦', 'توزيع', '#/assign'], ['↩️', 'RECEIVER', '#/receiver'], ['👥', 'الموزعون', '#/distributors'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
   DISTRIBUTOR: [['📦', 'طرودي', '#/'], ['📷', 'سكان الباركود', '#/scan'], ['🧾', 'سجل العمليات', '#/history'], ['👤', 'حسابي', '#/account']],
 };
 let main, banner;
@@ -71,17 +76,17 @@ onConnectivity(paintBanner); onQueueChange(paintBanner);
 // ---------------- router ----------------
 const ROUTES = {
   ADMIN: [[/^$/, A.homeView], [/^distributors$/, A.distributorsView], [/^distributor\/(\d+)$/, A.distributorView], [/^assign$/, A.assignView], [/^receiver$/, A.receiverView],
-    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView]],
+    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView]],
   DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView]],
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
-    h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
+    A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
 }
 
 async function route() {
   if (!state.user || state.user.mustChangePassword) return;
-  view?.dispose?.(); view = null;
+  view?.dispose?.(); view = null; resetScanHandlers();
   const hash = location.hash.replace(/^#\/?/, '');
   const routes = ROUTES[state.user.role];
   let m, fn;
@@ -97,9 +102,18 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 // ---------------- realtime ----------------
-const refresh = debounce(() => view?.refresh?.().catch?.(() => {}), 400);
+// Refresh the visible screen without disturbing the user: skipped while a dialog/scanner is open or a field is focused.
+function canRefresh() {
+  if (document.visibilityState !== 'visible' || document.querySelector('.overlay, .scanner-overlay')) return false;
+  const a = document.activeElement; return !(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'));
+}
+const refresh = debounce(() => { if (canRefresh()) view?.refresh?.()?.catch?.(() => {}); }, 400);
+// Fallback when the live connection drops silently (mobile networks): refresh every 60 s and when the app comes back to the foreground.
+setInterval(() => { if (state.user) refresh(); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (state.user && document.visibilityState === 'visible') refresh(); });
 const LBL = { DELIVERED: 'سلّم', CANCELLED: 'ألغى', RETURN_DECLARED: 'أعلن مرتجع' };
 onRealtime((e) => {
+  if (e.type === 'reconnected') checkForUpdate(); // a deploy restarts the server, which reconnects the live stream
   if (!state.user) return;
   if (e.type === 'parcel' && state.user.role === 'ADMIN') toast(`${e.distributorName} ${LBL[e.action] || ''} الطرد ${e.tracking}`, 'info', 4000);
   if (e.type === 'assigned' && state.user.role === 'DISTRIBUTOR') toast('تم إسناد طرود جديدة إليك 📦', 'ok');
@@ -109,7 +123,8 @@ onRealtime((e) => {
 
 // ---------------- boot ----------------
 (async function boot() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
+  startUpdateChecks();
   try { const r = await get('/api/auth/me'); await enter(r.user); }
   catch { loginScreen(); }
 })();

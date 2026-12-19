@@ -20,6 +20,7 @@ for (const [name, user] of [['هشام', 'hisham'], ['شمسو', 'shamsou'], ['�
   ids[user] = (await core.createDistributor(admin, { name, username: user, password: `${user}-pass-1234` })).id;
 }
 await core.db.query('UPDATE users SET must_change_password = FALSE');
+await core.openSession(admin);
 const all = trackingNumbers(200);
 await core.registerParcels(admin, all);
 for (const [u, a, b] of [['hisham', 0, 30], ['shamsou', 30, 70], ['ayoub', 70, 120], ['abdelilah', 120, 160]]) await core.assign(admin, ids[u], all.slice(a, b), { autoRegister: false });

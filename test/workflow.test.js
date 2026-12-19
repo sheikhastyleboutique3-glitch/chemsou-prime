@@ -115,8 +115,10 @@ test('assignment duplicates and conflicts', async () => {
   assert.equal(dry.assigned, 2); assert.equal((await core.dashboard()).inWarehouse, before);
   // invalid input rejected, registered unknown auto-registers
   assert.equal((await core.assign(admin, s, ['ab'])).results[0].result, 'INVALID');
-  assert.equal((await core.assign(admin, s, ['NEW-0001'])).results[0].newlyRegistered, true);
-  assert.equal((await core.assign(admin, s, ['NEW-0002'], { autoRegister: false })).results[0].result, 'UNKNOWN');
+  // parcels must be taken into the warehouse before they can be assigned
+  assert.equal((await core.assign(admin, s, ['NEW-0002'])).results[0].result, 'NOT_IN_WAREHOUSE');
+  await core.registerParcels(admin, ['NEW-0002']);
+  assert.equal((await core.assign(admin, s, ['NEW-0002'])).results[0].result, 'ASSIGNED');
   // inactive distributor cannot receive
   await core.updateDistributor(admin, dist.abdelilah.id, { active: false });
   await assert.rejects(() => core.assign(admin, dist.abdelilah.id, [warehouse[9]]), /غير مفعّل/);
@@ -124,6 +126,7 @@ test('assignment duplicates and conflicts', async () => {
 
 test('tracking numbers preserved exactly (leading zeros, case, alphanumerics)', async () => {
   const { core, admin, dist } = await setup();
+  await core.registerParcels(admin, ['000000000123', 'cp00ab9DZ', '\u200b 0042 ']);
   await core.assign(admin, dist.hisham.id, ['000000000123', 'cp00ab9DZ', '\u200b 0042 ']);
   const rows = (await core.distributorParcels(dist.hisham.user)).map((p) => p.tracking);
   assert.ok(rows.includes('000000000123')); assert.ok(rows.includes('cp00ab9DZ')); assert.ok(rows.includes('0042'));
@@ -305,4 +308,70 @@ test('deactivated distributor loses access immediately', async () => {
   const reset = await core.resetDistributorPassword(admin, dist.hisham.id);
   await assert.rejects(() => core.login('hisham', 'hisham-pass-1234', 'x'));
   assert.ok((await core.login('hisham', reset.newPassword, 'x')).user.mustChangePassword);
+});
+
+test('work session: one open at a time, warehouse operations require it, distributors never blocked', async () => {
+  const w = await makeWorld('Africa/Algiers', { openSession: false });
+  const { core, admin, dist } = w;
+  await assert.rejects(() => core.registerParcels(admin, ['S-0001']), (e) => e.code === 'NO_SESSION');
+  const s1 = await core.openSession(admin);
+  assert.equal(s1.number, 1); assert.equal(s1.open, true);
+  await assert.rejects(() => core.openSession(admin), (e) => e.code === 'SESSION_OPEN');
+  await core.registerParcels(admin, ['S-0001', 'S-0002', 'S-0003']);
+  await core.assign(admin, dist.hisham.id, ['S-0001', 'S-0002']);
+  const z1 = await core.closeSession(admin);
+  assert.equal(z1.open, false); assert.equal(z1.z.reconciled, true);
+  assert.deepEqual([z1.z.movements.registered, z1.z.movements.assigned, z1.z.closing.total, z1.z.closing.warehouse, z1.z.closing.withDistributors], [3, 2, 3, 1, 2]);
+  // no session: admin warehouse operations blocked, distributor still works in the field
+  for (const fn of [() => core.registerParcels(admin, ['S-0009']), () => core.assign(admin, dist.hisham.id, ['S-0003']), () => core.receiveCommit(admin, [{ tracking: 'S-0001' }]),
+    () => core.unassign(admin, 'S-0002'), () => core.markUnaccounted(admin, ['S-0003'])]) await assert.rejects(fn, (e) => e.code === 'NO_SESSION');
+  await core.distributorAction(dist.hisham.user, 'S-0001', 'DELIVERED');
+  await core.distributorAction(dist.hisham.user, 'S-0002', 'RETURNED', 'x');
+  // the next session's opening snapshot includes what happened between sessions; its Z report reconciles too
+  const s2 = await core.openSession(admin);
+  assert.equal(s2.number, 2);
+  assert.equal(s2.z.opening.delivered, 1, 'delivery made while no session was open is in the opening stock');
+  await core.receiveCommit(admin, [{ tracking: 'S-0002' }]);
+  const z2 = (await core.closeSession(admin)).z;
+  assert.equal(z2.reconciled, true);
+  assert.equal(z2.movements.received, 1); assert.equal(z2.movements.delivered, 0);
+  const h = z2.perDistributor.find((d) => d.name === 'هشام');
+  assert.deepEqual([h.openingCustody, h.received, h.closingCustody], [1, 1, 0]);
+  // a closed Z report cannot be changed or deleted, even with raw SQL
+  await assert.rejects(() => core.db.query("UPDATE work_sessions SET z_report='{}' WHERE number=1"), /immutable/);
+  await assert.rejects(() => core.db.query('DELETE FROM work_sessions'), /cannot be deleted/);
+  assert.equal((await core.listSessions()).length, 2);
+  const csv = await core.sessionCsv(z1.id);
+  assert.match(csv, /^\ufeffZ-0001/); assert.match(csv, /هشام/); assert.match(csv, /المطابقة,OK/);
+});
+
+test('work session: open session shows a live provisional Z report; concurrent opens yield one session', async () => {
+  const w = await makeWorld('Africa/Algiers', { openSession: false });
+  const r = await Promise.allSettled([w.core.openSession(w.admin), w.core.openSession(w.admin)]);
+  assert.equal(r.filter((x) => x.status === 'fulfilled').length, 1);
+  const cur = await w.core.currentSession();
+  await w.core.registerParcels(w.admin, ['P-0001']);
+  const live = await w.core.getSession(cur.id);
+  assert.equal(live.provisional, true); assert.equal(live.z.movements.registered, 1); assert.equal(live.z.reconciled, true);
+});
+
+test('filtered search: status, distributor, warehouse, date range, text', async () => {
+  const { core, dist, slices, clock } = await setup();
+  for (const t of slices.hisham.slice(0, 5)) await core.distributorAction(dist.hisham.user, t, 'DELIVERED');
+  let r = await core.queryParcels({ status: 'DELIVERED' });
+  assert.equal(r.total, 5);
+  r = await core.queryParcels({ status: 'ASSIGNED,DELIVERED', distributorId: dist.hisham.id });
+  assert.equal(r.total, 30);
+  r = await core.queryParcels({ distributorId: 0 });
+  assert.equal(r.total, 40, 'warehouse = no distributor');
+  r = await core.queryParcels({ q: 'CP0000' });
+  assert.ok(r.total > 0 && r.parcels.every((p) => p.tracking.includes('CP0000')));
+  r = await core.queryParcels({ status: 'ASSIGNED', limit: 10, offset: 0 });
+  assert.equal(r.parcels.length, 10); assert.equal(r.total, 155);
+  const today = core.today();
+  assert.equal((await core.queryParcels({ from: today, to: today })).total, 200);
+  clock.advance(3 * 24 * 3600 * 1000);
+  const later = core.today();
+  assert.equal((await core.queryParcels({ from: later })).total, 0);
+  assert.equal((await core.queryParcels({ to: today, dateField: 'registered' })).total, 200);
 });

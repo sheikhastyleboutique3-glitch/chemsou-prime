@@ -17,11 +17,11 @@
     "@electric-sql/pglite": "^0.6.3",
     "express": "^4.22.3",
     "html5-qrcode": "^2.3.8",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "bwip-js": "^4.5.0"
   },
   "devDependencies": {
     "@electric-sql/pglite-socket": "^0.3.4",
-    "bwip-js": "^4.5.0",
     "playwright-core": "^1.49.0"
   }
 }

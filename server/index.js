@@ -31,6 +31,23 @@ const { createApp } = require('./http');
   }
 
   const port = +process.env.PORT || 3000;
-  const app = createApp(core, { secureCookies: process.env.COOKIE_SECURE === '1' || process.env.RENDER === 'true' });
+  // Version shown to clients for auto-update: the deployed git commit on Render, otherwise the process start time.
+  const version = (process.env.RENDER_GIT_COMMIT || '').slice(0, 12) || `local-${Date.now().toString(36)}`;
+  const repo = process.env.GITHUB_REPO || 'sheikhastyleboutique3-glitch/chemsou-prime';
+  let apkCache = { at: 0, value: null };
+  // Latest published APK (GitHub Releases tagged apk-N), cached for 30 minutes.
+  const apkInfo = async () => {
+    if (Date.now() - apkCache.at < 30 * 60 * 1000) return apkCache.value;
+    apkCache.at = Date.now();
+    try {
+      const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'chemsou-prime' }, signal: AbortSignal.timeout(5000) });
+      if (!r.ok) return apkCache.value;
+      const best = (await r.json()).map((rel) => ({ build: +((/^apk-(\d+)$/.exec(rel.tag_name) || [])[1] || 0), draft: rel.draft, asset: (rel.assets || []).find((a) => /\.apk$/.test(a.name)) }))
+        .filter((x) => x.build && x.asset && !x.draft).sort((a, b) => b.build - a.build)[0];
+      apkCache.value = best ? { build: best.build, url: best.asset.browser_download_url } : null;
+    } catch (e) { console.error('apk check failed:', e.message); }
+    return apkCache.value;
+  };
+  const app = createApp(core, { secureCookies: process.env.COOKIE_SECURE === '1' || process.env.RENDER === 'true', version, apkInfo });
   app.listen(port, () => console.log(`Chemsou Prime listening on :${port}  (db: ${url ? 'postgres' : 'pglite ' + dataDir}, timezone: ${core.getTimezone()})`));
 })().catch((e) => { console.error('Startup failed:', e); process.exit(1); });
