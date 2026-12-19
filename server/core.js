@@ -509,7 +509,7 @@ async function createCore(opts = {}) {
     await addEvent(c, { parcel: p.id, assignmentId: p.current_assignment_id, type: 'UNASSIGNED', prev: 'ASSIGNED', next: 'IN_WAREHOUSE', by: admin.id, distId: p.current_distributor_id });
     await setParcel(c, p, 'IN_WAREHOUSE');
     await core.audit(c, admin.id, 'UNASSIGN', { tracking: p.tracking_number }, ip);
-    emit({ type: 'assigned', distributorId: p.current_distributor_id });
+    emit({ type: 'unassigned', distributorId: p.current_distributor_id, tracking: p.tracking_number });
     return { tracking: p.tracking_number, status: 'IN_WAREHOUSE' };
   });
 
@@ -639,7 +639,7 @@ async function createCore(opts = {}) {
     await requireSession(c);
     const batchId = `RCV-${core.now().getTime().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const out = { batchId, received: 0, rejected: 0, byDistributor: {}, results: [] };
-    const seen = new Set();
+    const seen = new Set(); const perDist = new Map();
     for (const it of items) {
       const tn = normalizeTracking(it?.tracking);
       if (!tn) { out.rejected++; out.results.push({ tracking: String(it?.tracking), result: 'INVALID' }); continue; }
@@ -656,10 +656,12 @@ async function createCore(opts = {}) {
       out.received++;
       const k = ev.distributorName ?? '—';
       out.byDistributor[k] = (out.byDistributor[k] || 0) + 1;
+      if (ev.distributorId) perDist.set(ev.distributorId, (perDist.get(ev.distributorId) || 0) + 1);
       out.results.push({ tracking: tn, result: 'RECEIVED', receiptId: rc.id });
     }
     await core.audit(c, admin.id, 'RECEIVE_BATCH', { batchId, received: out.received, rejected: out.rejected, byDistributor: out.byDistributor }, ip);
     if (out.received) emit({ type: 'received', count: out.received });
+    for (const [distributorId, count] of perDist) emit({ type: 'returns_received', distributorId, count }); // tells each distributor
     return out;
   });
 

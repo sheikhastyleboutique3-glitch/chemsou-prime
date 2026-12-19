@@ -54,7 +54,7 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   app.get('/api/health', async (req, res) => { await core.db.query('SELECT 1'); res.json({ ok: true }); });
 
   // ---- version (auto-update checks; no auth, no data) ----
-  app.get('/api/version', async (req, res) => { res.json({ version, apk: await apkInfo().catch(() => null) }); });
+  app.get('/api/version', async (req, res) => { res.json({ version, apk: await apkInfo({ fresh: req.query.fresh === '1' }).catch(() => null) }); });
 
   // ---- auth ----
   app.post('/api/auth/login', async (req, res) => {

@@ -4,8 +4,9 @@ import * as D from './dist.js';
 import * as A from './admin.js';
 import { labelsView } from './labels.js';
 import { resetScanHandlers } from './hid.js';
-import { startUpdateChecks, checkForUpdate } from './update.js';
+import { startUpdateChecks, checkForUpdate, versionCard } from './update.js';
 import { stockinView } from './stockin.js';
+import { handleRealtimeForNotifications, notificationsCard } from './notify.js';
 import { zReportView } from './session.js';
 
 const app = $('#app');
@@ -88,7 +89,7 @@ const ROUTES = {
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
-    A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
+    notificationsCard(), versionCard(), A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
 }
 
 async function route() {
@@ -123,12 +124,10 @@ const refresh = debounce(() => { if (canRefresh()) view?.refresh?.()?.catch?.(()
 // Fallback when the live connection drops silently (mobile networks): refresh every 60 s and when the app comes back to the foreground.
 setInterval(() => { if (state.user) refresh(); }, 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (state.user && document.visibilityState === 'visible') refresh(); });
-const LBL = { DELIVERED: 'سلّم', CANCELLED: 'ألغى', RETURN_DECLARED: 'أعلن مرتجع' };
 onRealtime((e) => {
   if (e.type === 'reconnected') checkForUpdate(); // a deploy restarts the server, which reconnects the live stream
   if (!state.user) return;
-  if (e.type === 'parcel' && state.user.role === 'ADMIN' && LBL[e.action]) toast(`${e.distributorName} ${LBL[e.action]} الطرد ${e.tracking}`, 'info', 4000); // admin corrections are not announced back to the admin
-  if (e.type === 'assigned' && state.user.role === 'DISTRIBUTOR') toast('تم إسناد طرود جديدة إليك 📦', 'ok');
+  handleRealtimeForNotifications(e); // system notification with the phone's sound + vibration (or in-app notice)
   if (e.type === 'received' && state.user.role === 'ADMIN') { /* refresh only */ }
   refresh();
 });

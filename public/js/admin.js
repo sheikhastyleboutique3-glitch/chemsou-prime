@@ -4,6 +4,8 @@ import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner, sessionsListView } from './session.js';
 import { adminHistory, opButtons } from './ops.js';
+import { versionCard } from './update.js';
+import { notificationsCard, notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -14,12 +16,12 @@ const table = (head, rows, cls = '') => h('div', { class: 'tbl-wrap' }, h('table
 export async function homeView(root) {
   const holder = h('div'); root.append(holder);
   async function load() {
-    const [d, banner] = await Promise.all([get('/api/admin/dashboard'), sessionBanner({ onChange: load })]);
+    const [d, banner, nprompt] = await Promise.all([get('/api/admin/dashboard'), sessionBanner({ onChange: load }), notificationPrompt()]);
     const s = d.session;
     const sessionCard = s ? h('div', { class: 'card' }, h('strong', null, `منذ فتح الجلسة Z-${String(s.number).padStart(4, '0')}`),
       h('div', { class: 'stats' }, stat('أُدخل للمستودع', s.registered), stat('أُسند', s.assigned), stat('تم التوصيل', s.delivered, 'good'), stat('تم الإلغاء', s.cancelled, 'warn'), stat('مرتجع معلن', s.returnsDeclared, 'bad'), stat('مستلم بالمستودع', s.received, 'good')),
       h('div', { class: 'muted' }, `مرحّل من جلسات سابقة (ما زال عند الموزعين): ${s.carriedOver}`)) : null;
-    clear(holder).append(banner, sessionCard, h('h3', null, 'المخزون الكلي الحالي'),
+    clear(holder).append(nprompt, banner, sessionCard, h('h3', null, 'المخزون الكلي الحالي'),
       h('div', { class: 'stats' },
         stat('إجمالي الطرود', d.total, 'hl'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
         stat('تم التوصيل', d.delivered, 'good', '#/list/DELIVERED'), stat('تم الإلغاء', d.cancelled, 'warn', '#/list/CANCELLED'),
@@ -378,7 +380,7 @@ export async function settingsView(root) {
     h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
     h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
     h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
-    scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
+    notificationsCard(), versionCard(), scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
     h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
 }
 // Pair the Bluetooth scanner with the phone (Android Settings > Bluetooth), set it to keyboard/HID mode, then test here.

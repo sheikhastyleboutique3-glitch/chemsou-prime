@@ -37,8 +37,8 @@ const { createApp } = require('./http');
   let apkCache = { at: 0, value: null };
   const APK_TTL = 10 * 60 * 1000;
   // Latest published APK (GitHub Releases tagged apk-N), cached for 10 minutes.
-  const apkInfo = async () => {
-    if (Date.now() - apkCache.at < APK_TTL) return apkCache.value;
+  const apkInfo = async ({ fresh = false } = {}) => {
+    if (Date.now() - apkCache.at < (fresh ? 60 * 1000 : APK_TTL)) return apkCache.value;
     apkCache.at = Date.now();
     try {
       const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'chemsou-prime' }, signal: AbortSignal.timeout(5000) });

@@ -3,6 +3,7 @@ import { get, post, NetError, ApiError, enqueue, newOpKey, queued, rejected, cle
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { bulk, bulkSection, addToSelection } from './bulk.js';
+import { notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const pendingKey = (tn) => queued().some((q) => q.tracking === tn);
@@ -88,6 +89,7 @@ export async function homeView(root) {
     if (q.length) nodes.unshift(h('div', { class: 'notice warn' }, `⏳ ${q.length} عملية بانتظار المزامنة (غير محفوظة في الخادم بعد). `, h('button', { class: 'btn small', onClick: flushQueue }, 'مزامنة الآن')));
     if (rj.length) nodes.unshift(h('div', { class: 'notice bad' }, h('strong', null, 'عمليات رفضها الخادم عند المزامنة:'),
       rj.map((x) => h('div', null, h('span', { class: 'mono' }, x.tracking), ' — ', x.reason)), h('button', { class: 'btn small', onClick: () => { clearRejected(); load(); } }, 'تم الاطلاع')));
+    const np = await notificationPrompt(); if (np) nodes.unshift(np);
     clear(holder).append(...nodes.filter(Boolean));
   }
   const offHid = hidOpen(); // before the first load, so a scan made while the screen is loading still counts
