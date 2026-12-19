@@ -1,4 +1,4 @@
-import { h, clear, toast, fmt, confirmBox, download, STATUS } from './util.js';
+import { h, clear, toast, fmt, confirmBox, confirmWithPassword, download, STATUS } from './util.js';
 import { get, post, NetError } from './api.js';
 
 // Daily work session (Z report). The admin opens one session per working day; warehouse intake, assignment and
@@ -31,10 +31,13 @@ export async function sessionBanner({ compact = false, onChange } = {}) {
 }
 
 export async function sessionsListView(root) {
-  const { sessions } = await get('/api/admin/sessions');
-  root.append(h('div', { class: 'list' }, sessions.length ? sessions.map((s) => h('a', { class: 'list-item', href: `#/z/${s.id}` },
+  const showHidden = sessionStorage.getItem('cp_show_hidden') === '1';
+  const { sessions } = await get(`/api/admin/sessions${showHidden ? '?hidden=1' : ''}`);
+  root.append(h('label', { class: 'row gap muted small' }, h('input', { type: 'checkbox', checked: showHidden, onChange: (e) => { sessionStorage.setItem('cp_show_hidden', e.target.checked ? '1' : '0'); location.reload(); } }), 'إظهار الجلسات المخفية'));
+  root.append(h('div', { class: 'list' }, sessions.length ? sessions.map((s) => h('a', { class: `list-item ${s.hidden ? 'voided' : ''}`, href: `#/z/${s.id}` },
     h('strong', { class: 'mono' }, zNo(s.number)), h('span', null, s.businessDate),
     h('span', { class: 'muted small' }, `${fmt(s.openedAt)} ← ${s.closedAt ? fmt(s.closedAt) : 'مفتوحة'}`),
+    s.hidden ? h('span', { class: 'badge' }, 'مخفية') : null,
     s.open ? h('span', { class: 'badge st-assigned' }, 'مفتوحة') : h('span', { class: `badge ${s.reconciled ? 'st-delivered' : 'st-unacc'}` }, s.reconciled ? 'مطابق ✓' : 'غير مطابق'))) : h('p', { class: 'muted center' }, 'لا توجد جلسات بعد')));
 }
 
@@ -49,7 +52,10 @@ export async function zReportView(root, id) {
     h('div', { class: 'z-head' }, h('h2', null, `تقرير ${zNo(z.number)}`), h('div', null, `يوم العمل: ${z.businessDate}`),
       h('div', { class: 'muted' }, `فتح: ${fmt(z.openedAt, true)} — ${z.openedBy}`),
       h('div', { class: 'muted' }, s.provisional ? 'الجلسة ما زالت مفتوحة — هذا تقرير مؤقت حتى الآن' : `إغلاق: ${fmt(z.closedAt, true)} — ${z.closedBy}`),
-      h('span', { class: `badge ${z.reconciled ? 'st-delivered' : 'st-unacc'}` }, z.reconciled ? 'الأرقام متطابقة ✓' : 'الأرقام غير متطابقة ✗')),
+      h('span', { class: `badge ${z.reconciled ? 'st-delivered' : 'st-unacc'}` }, z.reconciled ? 'الأرقام متطابقة ✓' : 'الأرقام غير متطابقة ✗'),
+      s.modified ? h('div', { class: 'notice warn' }, h('strong', null, 'مُعدَّل: '), 'حُذفت أو عُدّلت عمليات من هذه الجلسة بعد إغلاقها. الأرقام أدناه محدّثة. عند الإغلاق كان: ',
+        `توصيل ${s.original.movements.delivered}، إسناد ${s.original.movements.assigned}، إدخال ${s.original.movements.registered}، استلام ${s.original.movements.received}، المستودع ${s.original.closing.warehouse}، مع الموزعين ${s.original.closing.withDistributors}.`) : null,
+      s.hidden ? h('div', { class: 'notice' }, `هذه الجلسة مخفية — السبب: ${s.hiddenReason}`) : null),
     h('h3', null, 'حركات الجلسة'), tbl(['الحركة', 'العدد'], M.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.movements[k]))), 'report'),
     h('h3', null, 'المخزون'), tbl(['', 'الافتتاح', 'الإغلاق'], I.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.opening[k]), h('td', null, z.closing[k]))), 'report'),
     h('h3', null, 'حسب الموزع'),
@@ -66,5 +72,8 @@ export async function zReportView(root, id) {
       h('button', { class: 'btn', onClick: async () => { const r = await fetch(`/api/admin/sessions/${id}/csv`, { credentials: 'same-origin' }); download(`${zNo(z.number)}.csv`, await r.text()); } }, '⬇ CSV'),
       h('button', { class: 'btn', onClick: () => window.print() }, '🖨 PDF / طباعة'),
       s.provisional ? h('button', { class: 'btn bad', onClick: () => closeSessionFlow(s) }, '■ إغلاق الجلسة وإصدار التقرير النهائي') : null,
+      !s.provisional && !s.hidden ? h('button', { class: 'btn', onClick: async () => { const r = await confirmWithPassword(`إخفاء ${zNo(z.number)}`, 'تختفي الجلسة من القائمة وتبقى محفوظة، ويمكن إظهارها لاحقاً.', { okLabel: 'إخفاء' }); if (!r) return; try { await post(`/api/admin/sessions/${id}/hide`, r); toast('تم الإخفاء', 'ok'); location.hash = '#/reports'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🙈 إخفاء الجلسة') : null,
+      s.hidden ? h('button', { class: 'btn', onClick: async () => { const r = await confirmWithPassword(`إظهار ${zNo(z.number)}`, null, { needReason: false, okLabel: 'إظهار', danger: false }); if (!r) return; try { await post(`/api/admin/sessions/${id}/unhide`, r); toast('تم الإظهار', 'ok'); location.reload(); } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '👁 إظهار الجلسة') : null,
+      h('button', { class: 'btn bad', onClick: async () => { const r = await confirmWithPassword(`حذف ${zNo(z.number)} نهائياً`, 'يمكن حذف الجلسة نهائياً فقط إذا لم تكن فيها أي عملية (مثلاً فُتحت بالخطأ). جلسة فيها عمليات يمكن إخفاؤها فقط.', { needReason: false, okLabel: '🗑 حذف نهائي' }); if (!r) return; try { await post(`/api/admin/sessions/${id}/delete`, { password: r.password }); toast('تم حذف الجلسة', 'ok'); location.hash = '#/reports'; } catch (e) { toast(errMsg(e), 'err', 7000); } } }, '🗑 حذف الجلسة'),
       h('a', { class: 'btn', href: '#/reports' }, 'كل الجلسات')));
 }

@@ -1,4 +1,4 @@
-import { h, beep, toast } from './util.js';
+import { h, beep, toast, trapBack } from './util.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 
 // Real camera scanner (rear camera) built on html5-qrcode (vendored in /vendor). It uses the browser's native
@@ -68,7 +68,7 @@ export function openScanner({ title = 'سكان الباركود', continuous = 
       errBox.hidden = true; retry.hidden = true;
       if (!navigator.mediaDevices?.getUserMedia || !window.Html5Qrcode) { showError(new Error(window.isSecureContext ? 'المتصفح لا يدعم الكاميرا' : 'insecure')); return; }
       qr = new window.Html5Qrcode(regionId, { formatsToSupport: formats(), verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
-      const cfg = { fps: 12, disableFlip: true, qrbox: (w, hh) => ({ width: Math.floor(w * 0.9), height: Math.floor(Math.min(hh * 0.55, w * 0.55)) }) };
+      const cfg = { fps: 12, disableFlip: true, qrbox: (w, hh) => ({ width: Math.max(60, Math.floor(w * 0.9)), height: Math.max(60, Math.floor(Math.min(hh * 0.55, w * 0.55))) }) /* library minimum is 50 px */ };
       const onOk = (text) => handle(String(text));
       try {
         try { await qr.start({ facingMode: 'environment' }, { ...cfg, videoConstraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } }, onOk, () => {}); }
@@ -86,8 +86,9 @@ export function openScanner({ title = 'سكان الباركود', continuous = 
     });
 
     const releaseHid = pushScanHandler((code) => handle(toLatinTracking(code), true)); // Bluetooth/USB scanner works while the camera is open
+    let releaseBack = trapBack(() => { releaseBack = () => {}; finish(); }); // Android back key closes the camera
     async function finish() {
-      if (closed) return; closed = true; releaseHid();
+      if (closed) return; closed = true; releaseHid(); releaseBack();
       try { if (qr && running) await qr.stop(); qr?.clear(); } catch { /* already stopped */ }
       try { await wake?.release(); } catch { /* ignore */ }
       ov.remove(); document.body.classList.remove('no-scroll'); resolve();

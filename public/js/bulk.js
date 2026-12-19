@@ -1,4 +1,4 @@
-import { h, clear, toast, beep, statusBadge, askNote, confirmBox, STATUS } from './util.js';
+import { h, clear, toast, beep, statusBadge, askNote, confirmBox, STATUS, trapBack } from './util.js';
 import { get, post, NetError, ApiError, enqueue, newOpKey, queued, cachedParcels } from './api.js';
 import { openScanner } from './scanner.js';
 import { toLatinTracking } from './hid.js';
@@ -93,7 +93,8 @@ export function bulkSection(allParcels, reload) {
 /** Window shown when more than one parcel is selected: count, review list, and the three actions. */
 export function openBulkWindow(reload) {
   const ov = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true' });
-  const close = () => { ov.remove(); offChange(); };
+  let release = () => {};
+  const close = () => { release(); ov.remove(); offChange(); };
   const body = h('div', { class: 'sheet' });
   ov.append(body); ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
   const paint = () => {
@@ -112,6 +113,7 @@ export function openBulkWindow(reload) {
   };
   const offChange = onBulkChange(paint);
   paint(); document.body.append(ov);
+  release = trapBack(() => { release = () => {}; ov.remove(); offChange(); });
 }
 
 async function runBulk(action, list, closeWindow, reload) {

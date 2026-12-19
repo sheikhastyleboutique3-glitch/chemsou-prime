@@ -59,6 +59,8 @@ function genPassword(len = 10) {
   for (let i = 0; i < len; i++) out += alphabet[crypto.randomInt(alphabet.length)];
   return out;
 }
+// SQL condition: event e is live (not deleted by an admin).
+const LIVE = (a = 'e') => `NOT EXISTS (SELECT 1 FROM event_voids v WHERE v.event_id = ${a}.id)`;
 const likeArg = (s) => `%${String(s).replace(/[\\%_]/g, '\\$&')}%`;
 
 /**
@@ -143,6 +145,15 @@ async function createCore(opts = {}) {
     await db.query('UPDATE users SET password_hash=$1, must_change_password=FALSE WHERE id=$2', [await hashPassword(newPw), user.id]);
     auditSafe(user.id, 'PASSWORD_CHANGED', {}, ip);
   };
+  // Admin password re-check for destructive actions (delete / edit operations, delete distributors and sessions).
+  core.checkAdminPassword = async (admin, pw, ip) => {
+    const row = await db.one("SELECT password_hash FROM users WHERE id=$1 AND role='ADMIN'", [admin?.id]);
+    if (!row || !(await verifyPassword(String(pw ?? ''), row.password_hash))) {
+      auditSafe(admin?.id, 'ADMIN_PASSWORD_REJECTED', {}, ip);
+      throw new AppError('BAD_PASSWORD', 'كلمة مرور المدير غير صحيحة', 403); // not 401: that would log the admin out
+    }
+  };
+  const needReason = (r) => { r = String(r ?? '').trim().slice(0, 300); if (r.length < 2) throw new AppError('BAD_INPUT', 'اكتب سبب الحذف أو التعديل'); return r; };
   core.createAdmin = async (username, password, displayName = 'المدير', mustChange = false) => {
     checkPasswordStrength(password);
     await db.query("INSERT INTO users(username,display_name,password_hash,role,must_change_password,created_at) VALUES ($1,$2,$3,'ADMIN',$4,$5)",
@@ -171,7 +182,7 @@ async function createCore(opts = {}) {
       throw e;
     }
   };
-  core.updateDistributor = async (admin, id, { name, active }, ip) => {
+  core.updateDistributor = async (admin, id, { name, active, username }, ip) => {
     try {
       await tx(async (c, emit) => {
         const d = await c.one('SELECT * FROM distributors WHERE id=$1 FOR UPDATE', [id]);
@@ -182,20 +193,43 @@ async function createCore(opts = {}) {
           await c.query('UPDATE distributors SET name=$1 WHERE id=$2', [name, id]);
           await c.query('UPDATE users SET display_name=$1 WHERE distributor_id=$2', [name, id]);
         }
+        if (username !== undefined) {
+          username = String(username).trim();
+          if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) throw new AppError('BAD_INPUT', 'اسم المستخدم غير صالح (حروف لاتينية وأرقام، 3 أحرف على الأقل)');
+          await c.query('UPDATE users SET username=$1 WHERE distributor_id=$2', [username, id]);
+        }
         if (active !== undefined) {
           const a = !!active;
           await c.query('UPDATE distributors SET active=$1 WHERE id=$2', [a, id]);
           await c.query('UPDATE users SET active=$1 WHERE distributor_id=$2', [a, id]);
           if (!a) await c.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]);
         }
-        await core.audit(c, admin.id, 'DISTRIBUTOR_UPDATED', { id, name, active }, ip);
+        await core.audit(c, admin.id, 'DISTRIBUTOR_UPDATED', { id, name, active, username }, ip);
         emit({ type: 'distributors' });
       });
     } catch (e) {
-      if (isUnique(e)) throw new AppError('DUPLICATE', 'الاسم موجود مسبقاً', 409);
+      if (isUnique(e)) throw new AppError('DUPLICATE', 'الاسم أو اسم المستخدم موجود مسبقاً', 409);
       throw e;
     }
     return core.getDistributor(id);
+  };
+  // Delete a distributor: allowed only when nothing is left in their custody. Their name stays in old parcel history.
+  core.deleteDistributor = async (admin, id, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    return tx(async (c, emit) => {
+      const d = await c.one('SELECT * FROM distributors WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id]);
+      if (!d) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
+      const n = (await c.one(`SELECT COUNT(*)::int n FROM parcels WHERE current_distributor_id=$1 AND NOT removed AND current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING','UNACCOUNTED')`, [id])).n;
+      if (n) throw new AppError('HAS_PARCELS', `لا يمكن حذف الموزع: عنده ${n} طرد. استلمها أو انقلها أولاً.`, 409, { parcels: n });
+      const at = nowIso();
+      await c.query("UPDATE distributors SET deleted_at=$1, active=FALSE, name = name || ' (محذوف #' || id || ')' WHERE id=$2", [at, id]); // frees the name for a new distributor
+      // free the username so it can be reused, keep the account row for history
+      await c.query("UPDATE users SET active=FALSE, username = 'deleted-' || id || '-' || username WHERE distributor_id=$1", [id]);
+      await c.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]);
+      await core.audit(c, admin.id, 'DISTRIBUTOR_DELETED', { id, name: d.name }, ip);
+      emit({ type: 'distributors' });
+      return { deleted: true, name: d.name };
+    });
   };
   core.resetDistributorPassword = async (admin, id, ip) => {
     const pw = genPassword();
@@ -213,14 +247,19 @@ async function createCore(opts = {}) {
   core.listDistributors = () => db.query(`SELECT d.id, d.name, d.active, d.created_at, u.username,
       COUNT(p.id) FILTER (WHERE p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING'))::int custody,
       COUNT(p.id) FILTER (WHERE p.current_status='UNACCOUNTED')::int unaccounted
-      FROM distributors d LEFT JOIN users u ON u.distributor_id=d.id LEFT JOIN parcels p ON p.current_distributor_id=d.id
-      GROUP BY d.id, u.username ORDER BY d.id`);
+      FROM distributors d LEFT JOIN users u ON u.distributor_id=d.id LEFT JOIN parcels p ON p.current_distributor_id=d.id AND NOT p.removed
+      WHERE d.deleted_at IS NULL GROUP BY d.id, u.username ORDER BY d.id`);
 
   // ---------- low-level parcel helpers (always called with a transaction runner) ----------
-  const getParcel = (c, tn, lock = false) => (tn ? c.one(`SELECT * FROM parcels WHERE tracking_number=$1${lock ? ' FOR UPDATE' : ''}`, [tn]) : null);
+  // Parcels whose every operation was deleted are "removed": invisible to operations until taken in again.
+  const getParcel = async (c, tn, lock = false, includeRemoved = false) => {
+    if (!tn) return null;
+    const p = await c.one(`SELECT * FROM parcels WHERE tracking_number=$1${lock ? ' FOR UPDATE' : ''}`, [tn]);
+    return p && (!p.removed || includeRemoved) ? p : null;
+  };
   async function addEvent(c, { parcel, type, prev, next, by, distId, assignmentId, note, opKey, clientTime }) {
-    await c.query(`INSERT INTO parcel_events(parcel_id,assignment_id,event_type,previous_status,new_status,performed_by,distributor_id,note,op_key,client_time,timestamp)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [parcel, assignmentId ?? null, type, prev ?? null, next, by, distId ?? null, note ?? null, opKey ?? null, clientTime ?? null, nowIso()]);
+    return (await c.one(`INSERT INTO parcel_events(parcel_id,assignment_id,event_type,previous_status,new_status,performed_by,distributor_id,note,op_key,client_time,timestamp)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [parcel, assignmentId ?? null, type, prev ?? null, next, by, distId ?? null, note ?? null, opKey ?? null, clientTime ?? null, nowIso()])).id;
   }
   async function setParcel(c, p, status, { distId, assignmentId } = {}) {
     await c.query('UPDATE parcels SET current_status=$1, custody=$2, current_distributor_id=$3, current_assignment_id=$4, updated_at=$5 WHERE id=$6',
@@ -230,7 +269,8 @@ async function createCore(opts = {}) {
   // Returns the new (locked) row, or null if another transaction registered it first.
   async function registerOne(c, adminId, tn) {
     const t = nowIso();
-    const row = await c.one("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ($1,'IN_WAREHOUSE','WAREHOUSE',$2,$2) ON CONFLICT (tracking_number) DO NOTHING RETURNING *", [tn, t]);
+    let row = await c.one("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ($1,'IN_WAREHOUSE','WAREHOUSE',$2,$2) ON CONFLICT (tracking_number) DO NOTHING RETURNING *", [tn, t]);
+    if (!row) row = await c.one('UPDATE parcels SET removed=FALSE, updated_at=$2 WHERE tracking_number=$1 AND removed RETURNING *', [tn, t]); // taken in again after deletion
     if (row) await addEvent(c, { parcel: row.id, type: 'REGISTERED', prev: null, next: 'IN_WAREHOUSE', by: adminId });
     return row;
   }
@@ -244,7 +284,7 @@ async function createCore(opts = {}) {
     return ses;
   }
   async function inventorySnapshot(c) {
-    const byStatus = Object.fromEntries((await c.query('SELECT current_status s, COUNT(*)::int n FROM parcels GROUP BY 1')).map((r) => [r.s, r.n]));
+    const byStatus = Object.fromEntries((await c.query('SELECT current_status s, COUNT(*)::int n FROM parcels WHERE NOT removed GROUP BY 1')).map((r) => [r.s, r.n]));
     const perDistributor = await c.query(`SELECT d.id, d.name,
         COUNT(p.id) FILTER (WHERE p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING'))::int custody,
         COUNT(p.id) FILTER (WHERE p.current_status='ASSIGNED')::int assigned,
@@ -257,7 +297,7 @@ async function createCore(opts = {}) {
   }
   const sessionRow = (r) => r && ({ id: r.id, number: r.number, businessDate: r.business_date, openedAt: r.opened_at, openedBy: r.opened_by_name, closedAt: r.closed_at, closedBy: r.closed_by_name, open: !r.closed_at });
   const SESSION_SELECT = `SELECT s.*, uo.display_name opened_by_name, uc.display_name closed_by_name FROM work_sessions s JOIN users uo ON uo.id=s.opened_by LEFT JOIN users uc ON uc.id=s.closed_by`;
-  core.currentSession = async () => sessionRow(await db.one(`${SESSION_SELECT} WHERE s.closed_at IS NULL`));
+  core.currentSession = async () => sessionRow(await db.one(`${SESSION_SELECT} WHERE s.closed_at IS NULL`)) ?? null;
   core.openSession = async (admin, ip) => {
     try {
       return await tx(async (c, emit) => {
@@ -275,33 +315,53 @@ async function createCore(opts = {}) {
     } catch (e) { if (isUnique(e)) throw new AppError('SESSION_OPEN', 'توجد جلسة مفتوحة بالفعل.', 409); throw e; }
   };
   const BUCKETS = ['IN_WAREHOUSE', 'ASSIGNED', 'DELIVERED', 'CANCELLED', 'RETURN_PENDING', 'RETURNED_TO_WAREHOUSE', 'UNACCOUNTED'];
-  async function buildZ(c, ses, closedAt, closedByName) {
-    const start = ses.opened_at, end = closedAt;
-    const opening = JSON.parse(ses.opening_snapshot);
-    const closing = await inventorySnapshot(c);
+  const CUSTODY_ST = ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING'];
+  // State of every parcel at an instant, rebuilt from live (non-deleted) operations. inclusive: "<=" instead of "<".
+  async function stateAsOf(c, iso, inclusive) {
+    return c.query(`SELECT DISTINCT ON (e.parcel_id) e.parcel_id, e.new_status st, e.distributor_id d FROM parcel_events e
+      WHERE e.timestamp ${inclusive ? '<=' : '<'} $1 AND ${LIVE()} ORDER BY e.parcel_id, e.id DESC`, [iso]);
+  }
+  const summarize = (rows) => {
+    const byStatus = {}; const custody = {}; const unacc = {};
+    for (const r of rows) {
+      byStatus[r.st] = (byStatus[r.st] || 0) + 1;
+      if (CUSTODY_ST.includes(r.st)) custody[r.d] = (custody[r.d] || 0) + 1;
+      if (r.st === 'UNACCOUNTED' && r.d) unacc[r.d] = (unacc[r.d] || 0) + 1;
+    }
+    const g = (k) => byStatus[k] || 0;
+    return { byStatus, custody, unacc, total: rows.length, warehouse: g('IN_WAREHOUSE') + g('RETURNED_TO_WAREHOUSE'), withDistributors: g('ASSIGNED') + g('CANCELLED') + g('RETURN_PENDING'), delivered: g('DELIVERED'), unaccounted: g('UNACCOUNTED') };
+  };
+  // Z report, always computed from the operation log so that deleted / corrected operations are reflected.
+  // Window: [openedAt, end]. Opening = state just before openedAt; closing = state at end. Hence opening + window = closing.
+  async function buildZ(c, ses, end, closedByName) {
+    const start = ses.opened_at;
+    const openRows = await stateAsOf(c, start, false); const closeRows = await stateAsOf(c, end, true);
+    const opening = summarize(openRows), closing = summarize(closeRows);
     const ev = await c.query(`SELECT e.event_type t, e.previous_status f, e.new_status n, e.distributor_id d, COUNT(*)::int k FROM parcel_events e
-      WHERE e.timestamp >= $1 AND e.timestamp <= $2 GROUP BY 1,2,3,4`, [start, end]);
-    const movements = {}; for (const r of ev) movements[r.t] = (movements[r.t] || 0) + r.k;
-    // Reconciliation per status: opening + in - out must equal closing.
+      WHERE e.timestamp >= $1 AND e.timestamp <= $2 AND ${LIVE()} GROUP BY 1,2,3,4`, [start, end]);
+    const mv = {}; for (const r of ev) mv[r.t] = (mv[r.t] || 0) + r.k;
     const flow = Object.fromEntries(BUCKETS.map((b) => [b, { opening: opening.byStatus[b] || 0, in: 0, out: 0, closing: closing.byStatus[b] || 0 }]));
     for (const r of ev) { if (r.f && flow[r.f]) flow[r.f].out += r.k; if (flow[r.n]) flow[r.n].in += r.k; }
     for (const b of BUCKETS) flow[b].ok = flow[b].opening + flow[b].in - flow[b].out === flow[b].closing;
-    const per = closing.perDistributor.map((d) => {
-      const mine = ev.filter((r) => r.d === d.id); const sum = (t) => mine.filter((r) => r.t === t).reduce((a, r) => a + r.k, 0);
-      const op = opening.perDistributor?.find((x) => x.id === d.id);
-      return { id: d.id, name: d.name, openingCustody: op?.custody || 0, assigned: sum('ASSIGNED'), unassigned: sum('UNASSIGNED'), delivered: sum('DELIVERED'), cancelled: sum('CANCELLED'),
-        returnsDeclared: sum('RETURN_DECLARED'), received: sum('RECEIVED_AT_WAREHOUSE'), closingCustody: d.custody, closingReturnPending: d.returnPending, closingCancelled: d.cancelled, closingNotUpdated: d.assigned, unaccounted: d.unaccounted };
+    const dists = await c.query('SELECT id, name FROM distributors ORDER BY id');
+    const per = dists.map((d) => {
+      const sum = (t) => ev.filter((r) => r.d === d.id && r.t === t).reduce((x, r) => x + r.k, 0);
+      return { id: d.id, name: d.name, openingCustody: opening.custody[d.id] || 0, assigned: sum('ASSIGNED'), unassigned: sum('UNASSIGNED'), delivered: sum('DELIVERED'), cancelled: sum('CANCELLED'),
+        returnsDeclared: sum('RETURN_DECLARED'), received: sum('RECEIVED_AT_WAREHOUSE'), closingCustody: closing.custody[d.id] || 0, unaccounted: closing.unacc[d.id] || 0 };
     }).filter((d) => d.openingCustody || d.assigned || d.delivered || d.cancelled || d.returnsDeclared || d.received || d.closingCustody || d.unaccounted);
-    const outstanding = await c.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor FROM parcels p JOIN distributors d ON d.id=p.current_distributor_id
-      WHERE p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING','UNACCOUNTED') ORDER BY d.id, p.current_status, p.tracking_number LIMIT 5000`);
+    const outIds = closeRows.filter((r) => [...CUSTODY_ST, 'UNACCOUNTED'].includes(r.st));
+    const names = Object.fromEntries(dists.map((d) => [d.id, d.name]));
+    const tn = outIds.length ? Object.fromEntries((await c.query('SELECT id, tracking_number FROM parcels WHERE id = ANY($1::int[])', [outIds.map((r) => r.parcel_id)])).map((r) => [r.id, r.tracking_number])) : {};
+    const outstanding = outIds.map((r) => ({ tracking: tn[r.parcel_id], status: r.st, distributor: names[r.d] || '—' }))
+      .sort((x, y) => String(x.distributor).localeCompare(y.distributor) || x.status.localeCompare(y.status) || x.tracking.localeCompare(y.tracking)).slice(0, 5000);
+    const pick = (o) => ({ total: o.total, warehouse: o.warehouse, withDistributors: o.withDistributors, delivered: o.delivered, unaccounted: o.unaccounted });
     return {
-      number: ses.number, businessDate: ses.business_date, timezone: core.getTimezone(), openedAt: start, openedBy: ses.opened_by_name, closedAt: end, closedBy: closedByName,
-      movements: { registered: movements.REGISTERED || 0, assigned: movements.ASSIGNED || 0, unassigned: movements.UNASSIGNED || 0, delivered: movements.DELIVERED || 0, cancelled: movements.CANCELLED || 0,
-        returnsDeclared: movements.RETURN_DECLARED || 0, received: movements.RECEIVED_AT_WAREHOUSE || 0, markedUnaccounted: movements.MARKED_UNACCOUNTED || 0, resolved: movements.UNACCOUNTED_RESOLVED || 0 },
-      opening: { total: opening.total, warehouse: (opening.byStatus.IN_WAREHOUSE || 0) + (opening.byStatus.RETURNED_TO_WAREHOUSE || 0), withDistributors: (opening.byStatus.ASSIGNED || 0) + (opening.byStatus.CANCELLED || 0) + (opening.byStatus.RETURN_PENDING || 0), delivered: opening.byStatus.DELIVERED || 0, unaccounted: opening.byStatus.UNACCOUNTED || 0 },
-      closing: { total: closing.total, warehouse: (closing.byStatus.IN_WAREHOUSE || 0) + (closing.byStatus.RETURNED_TO_WAREHOUSE || 0), withDistributors: (closing.byStatus.ASSIGNED || 0) + (closing.byStatus.CANCELLED || 0) + (closing.byStatus.RETURN_PENDING || 0), delivered: closing.byStatus.DELIVERED || 0, unaccounted: closing.byStatus.UNACCOUNTED || 0 },
-      flow, perDistributor: per, outstanding,
-      reconciled: BUCKETS.every((b) => flow[b].ok) && closing.total === opening.total + (movements.REGISTERED || 0),
+      number: ses.number, businessDate: ses.business_date, timezone: core.getTimezone(), openedAt: start, openedBy: ses.opened_by_name, closedAt: ses.closed_at ? end : null, closedBy: closedByName,
+      movements: { registered: mv.REGISTERED || 0, assigned: mv.ASSIGNED || 0, unassigned: mv.UNASSIGNED || 0, delivered: mv.DELIVERED || 0, cancelled: mv.CANCELLED || 0,
+        returnsDeclared: mv.RETURN_DECLARED || 0, received: mv.RECEIVED_AT_WAREHOUSE || 0, markedUnaccounted: mv.MARKED_UNACCOUNTED || 0, resolved: mv.UNACCOUNTED_RESOLVED || 0 },
+      opening: pick(opening), closing: pick(closing), flow, perDistributor: per, outstanding,
+      carriedOver: opening.withDistributors,
+      reconciled: BUCKETS.every((b) => flow[b].ok),
     };
   }
   core.closeSession = async (admin, ip) => {
@@ -310,7 +370,7 @@ async function createCore(opts = {}) {
       const ses = await c.one(`${SESSION_SELECT} WHERE s.closed_at IS NULL FOR UPDATE OF s`);
       if (!ses) throw NO_SESSION();
       const at = nowIso();
-      const z = await buildZ(c, ses, at, admin.displayName);
+      const z = await buildZ(c, { ...ses, closed_at: at }, at, admin.displayName);
       await c.query('UPDATE work_sessions SET closed_at=$1, closed_by=$2, z_report=$3 WHERE id=$4', [at, admin.id, JSON.stringify(z), ses.id]);
       await core.audit(c, admin.id, 'SESSION_CLOSED', { number: ses.number, reconciled: z.reconciled }, ip);
       emit({ type: 'session' });
@@ -318,14 +378,46 @@ async function createCore(opts = {}) {
     });
     return core.getSession(id);
   };
+  const keyNumbers = (z) => JSON.stringify([z.movements, z.closing]);
   core.getSession = async (id) => {
     const r = await db.one(`${SESSION_SELECT} WHERE s.id=$1`, [id]);
     if (!r) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
-    // An open session shows a live (provisional) Z report computed up to now.
-    const z = r.z_report ? JSON.parse(r.z_report) : await db.tx((c) => buildZ(c, r, nowIso(), null));
-    return { ...sessionRow(r), z, provisional: !r.z_report };
+    const z = await db.tx((c) => buildZ(c, r, r.closed_at || nowIso(), r.closed_by_name));
+    const original = r.z_report ? JSON.parse(r.z_report) : null;
+    const modified = !!original && keyNumbers(original) !== keyNumbers(z); // an operation in this session was deleted / corrected after closing
+    return { ...sessionRow(r), hidden: !!r.hidden_at, hiddenReason: r.hidden_reason, z, provisional: !r.closed_at, modified, original: modified ? { movements: original.movements, closing: original.closing } : null };
   };
-  core.listSessions = async () => (await db.query(`${SESSION_SELECT} ORDER BY s.number DESC LIMIT 400`)).map((r) => ({ ...sessionRow(r), reconciled: r.z_report ? JSON.parse(r.z_report).reconciled : null }));
+  core.listSessions = async ({ includeHidden = false } = {}) => (await db.query(`${SESSION_SELECT} ${includeHidden ? '' : 'WHERE s.hidden_at IS NULL'} ORDER BY s.number DESC LIMIT 400`))
+    .map((r) => ({ ...sessionRow(r), hidden: !!r.hidden_at, hiddenReason: r.hidden_reason, reconciled: r.z_report ? JSON.parse(r.z_report).reconciled : null }));
+  core.hideSession = async (admin, id, hidden, reason, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    const why = hidden ? needReason(reason) : null;
+    await tx(async (c, emit) => {
+      const r = await c.one('SELECT * FROM work_sessions WHERE id=$1 FOR UPDATE', [id]);
+      if (!r) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
+      if (!r.closed_at) throw new AppError('INVALID_STATE', 'أغلق الجلسة أولاً');
+      await c.query('UPDATE work_sessions SET hidden_at=$1, hidden_by=$2, hidden_reason=$3 WHERE id=$4', hidden ? [nowIso(), admin.id, why, id] : [null, null, null, id]);
+      await core.audit(c, admin.id, hidden ? 'SESSION_HIDDEN' : 'SESSION_UNHIDDEN', { number: r.number, reason: why }, ip);
+      emit({ type: 'session' });
+    });
+    return core.getSession(id);
+  };
+  // Permanent deletion is allowed only for a session with no (live) operation in it, e.g. one opened by mistake.
+  core.deleteSession = async (admin, id, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    return tx(async (c, emit) => {
+      const r = await c.one('SELECT * FROM work_sessions WHERE id=$1 FOR UPDATE', [id]);
+      if (!r) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
+      const n = (await c.one(`SELECT COUNT(*)::int n FROM parcel_events e WHERE e.timestamp >= $1 AND e.timestamp <= $2 AND ${LIVE()}`, [r.opened_at, r.closed_at || nowIso()])).n;
+      if (n) throw new AppError('NOT_EMPTY', `لا يمكن حذف جلسة فيها ${n} عملية. يمكنك إخفاؤها بدلاً من ذلك.`, 409, { operations: n });
+      await c.query("SELECT set_config('cp.allow_session_delete', 'on', true)");
+      await c.query('DELETE FROM work_sessions WHERE id=$1', [id]);
+      await c.query("SELECT set_config('cp.allow_session_delete', 'off', true)");
+      await core.audit(c, admin.id, 'SESSION_DELETED', { number: r.number }, ip);
+      emit({ type: 'session' });
+      return { deleted: true, number: r.number };
+    });
+  };
   core.sessionCsv = async (id) => {
     const { z, provisional } = await core.getSession(id);
     const L = [];
@@ -367,7 +459,7 @@ async function createCore(opts = {}) {
 
   core.assign = (admin, distributorId, list, { dryRun = false, autoRegister = false } = {}, ip) => tx(async (c, emit) => {
     await requireSession(c);
-    const dist = await c.one('SELECT * FROM distributors WHERE id=$1', [distributorId]);
+    const dist = await c.one('SELECT * FROM distributors WHERE id=$1 AND deleted_at IS NULL', [distributorId]);
     if (!dist) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
     if (!dist.active) throw new AppError('INACTIVE', 'حساب الموزع غير مفعّل');
     const out = { distributorId: dist.id, distributorName: dist.name, scanned: 0, assigned: 0, duplicates: 0, errors: 0, results: [] };
@@ -428,7 +520,7 @@ async function createCore(opts = {}) {
   const allowedActions = (st) => (st === 'ASSIGNED' ? ['DELIVERED', 'CANCELLED', 'RETURNED'] : st === 'CANCELLED' ? ['RETURNED'] : []);
   async function parcelViewForDistributor(c, p, user) {
     const events = (await c.query(`SELECT e.event_type, e.previous_status, e.new_status, e.note, e.timestamp, u.display_name actor, u.role actor_role
-      FROM parcel_events e JOIN users u ON u.id=e.performed_by WHERE e.parcel_id=$1 AND e.distributor_id=$2 ORDER BY e.id`, [p.id, user.distributorId]))
+      FROM parcel_events e JOIN users u ON u.id=e.performed_by WHERE e.parcel_id=$1 AND e.distributor_id=$2 AND ${LIVE()} ORDER BY e.id`, [p.id, user.distributorId]))
       .map((e) => ({ type: e.event_type, from: e.previous_status, to: e.new_status, note: e.note, at: e.timestamp, by: e.actor, byRole: e.actor_role }));
     const assigned = await c.one('SELECT assigned_at FROM assignments WHERE parcel_id=$1 AND distributor_id=$2 ORDER BY id DESC LIMIT 1', [p.id, user.distributorId]);
     const mine = p.current_distributor_id === user.distributorId;
@@ -515,7 +607,7 @@ async function createCore(opts = {}) {
     assertDistributor(user);
     return db.query(`SELECT e.id, p.tracking_number tracking, e.event_type type, e.new_status "to", e.note, e.timestamp "at", u.display_name "by", u.role "byRole"
       FROM parcel_events e JOIN parcels p ON p.id=e.parcel_id JOIN users u ON u.id=e.performed_by
-      WHERE e.distributor_id=$1 ORDER BY e.id DESC LIMIT $2`, [user.distributorId, Math.min(+limit || 200, 500)]);
+      WHERE e.distributor_id=$1 AND ${LIVE()} ORDER BY e.id DESC LIMIT $2`, [user.distributorId, Math.min(+limit || 200, 500)]);
   };
 
   // ---------- RECEIVER ----------
@@ -557,9 +649,9 @@ async function createCore(opts = {}) {
       if (!ev.ok) { out.rejected++; out.results.push({ tracking: tn, result: ev.code, message: ev.message }); continue; }
       if (ev.requiresConfirm && !it.confirmed) { out.rejected++; out.results.push({ tracking: tn, result: 'NEEDS_REVIEW', message: ev.warnings.join(' | ') }); continue; }
       const p = ev.parcel; const note = cleanNote(it.note);
-      const rc = await c.one('INSERT INTO warehouse_receipts(batch_id,parcel_id,assignment_id,received_by,previous_distributor_id,previous_status,received_at,note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
-        [batchId, p.id, p.current_assignment_id, admin.id, p.current_distributor_id, p.current_status, nowIso(), note]);
-      await addEvent(c, { parcel: p.id, assignmentId: p.current_assignment_id, type: 'RECEIVED_AT_WAREHOUSE', prev: p.current_status, next: 'RETURNED_TO_WAREHOUSE', by: admin.id, distId: p.current_distributor_id, note });
+      const evId = await addEvent(c, { parcel: p.id, assignmentId: p.current_assignment_id, type: 'RECEIVED_AT_WAREHOUSE', prev: p.current_status, next: 'RETURNED_TO_WAREHOUSE', by: admin.id, distId: p.current_distributor_id, note });
+      const rc = await c.one('INSERT INTO warehouse_receipts(batch_id,parcel_id,assignment_id,received_by,previous_distributor_id,previous_status,received_at,note,event_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+        [batchId, p.id, p.current_assignment_id, admin.id, p.current_distributor_id, p.current_status, nowIso(), note, evId]);
       await setParcel(c, p, 'RETURNED_TO_WAREHOUSE');
       out.received++;
       const k = ev.distributorName ?? '—';
@@ -570,6 +662,85 @@ async function createCore(opts = {}) {
     if (out.received) emit({ type: 'received', count: out.received });
     return out;
   });
+
+  // ---------- delete / restore / correct operations (admin) ----------
+  const lastLive = (c, parcelId) => c.one(`SELECT e.* FROM parcel_events e WHERE e.parcel_id=$1 AND ${LIVE()} ORDER BY e.id DESC LIMIT 1`, [parcelId]);
+  // Rebuild the parcel's current state from its live operations (used after a deletion or restore).
+  async function replayParcel(c, parcelId) {
+    const last = await lastLive(c, parcelId);
+    await c.query("SELECT set_config('cp.correction', 'on', true)");
+    if (!last) {
+      await c.query("UPDATE parcels SET current_status='IN_WAREHOUSE', custody='WAREHOUSE', current_distributor_id=NULL, current_assignment_id=NULL, removed=TRUE, updated_at=$2 WHERE id=$1", [parcelId, nowIso()]);
+    } else {
+      const st = last.new_status; const atWarehouse = st === 'IN_WAREHOUSE' || st === 'RETURNED_TO_WAREHOUSE';
+      await c.query('UPDATE parcels SET current_status=$2, custody=$3, current_distributor_id=$4, current_assignment_id=$5, removed=FALSE, updated_at=$6 WHERE id=$1',
+        [parcelId, st, CUSTODY[st], atWarehouse ? null : last.distributor_id, atWarehouse ? null : last.assignment_id, nowIso()]);
+    }
+    await c.query("SELECT set_config('cp.correction', 'off', true)");
+  }
+  async function voidInTx(c, admin, eventId, why) {
+    const ev = await c.one('SELECT * FROM parcel_events WHERE id=$1', [eventId]);
+    if (!ev) throw new AppError('NOT_FOUND', 'العملية غير موجودة', 404);
+    await c.query('SELECT id FROM parcels WHERE id=$1 FOR UPDATE', [ev.parcel_id]);
+    if (await c.one('SELECT 1 FROM event_voids WHERE event_id=$1', [eventId])) throw new AppError('ALREADY_VOIDED', 'هذه العملية محذوفة مسبقاً', 409);
+    const last = await lastLive(c, ev.parcel_id);
+    if (last.id !== ev.id) throw new AppError('NOT_LAST', 'يمكن حذف آخر عملية على الطرد فقط. احذف العمليات التي بعدها أولاً.', 409, { lastEventId: last.id });
+    await c.query('INSERT INTO event_voids(event_id, voided_by, voided_at, reason) VALUES ($1,$2,$3,$4)', [eventId, admin.id, nowIso(), why]);
+    await replayParcel(c, ev.parcel_id);
+    return ev;
+  }
+  const parcelTn = async (c, id) => (await c.one('SELECT tracking_number FROM parcels WHERE id=$1', [id])).tracking_number;
+  core.voidEvent = async (admin, eventId, reason, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    const why = needReason(reason);
+    return tx(async (c, emit) => {
+      const ev = await voidInTx(c, admin, +eventId, why);
+      const tn = await parcelTn(c, ev.parcel_id);
+      await core.audit(c, admin.id, 'OPERATION_DELETED', { eventId: ev.id, tracking: tn, type: ev.event_type, reason: why }, ip);
+      emit({ type: 'parcel', distributorId: ev.distributor_id, tracking: tn, action: 'CORRECTED' });
+      return { tracking: tn, status: (await getParcel(c, tn, false, true)).current_status };
+    });
+  };
+  core.restoreEvent = async (admin, eventId, reason, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    const why = needReason(reason);
+    return tx(async (c, emit) => {
+      const ev = await c.one('SELECT * FROM parcel_events WHERE id=$1', [+eventId]);
+      if (!ev) throw new AppError('NOT_FOUND', 'العملية غير موجودة', 404);
+      await c.query('SELECT id FROM parcels WHERE id=$1 FOR UPDATE', [ev.parcel_id]);
+      if (!(await c.one('SELECT 1 FROM event_voids WHERE event_id=$1', [ev.id]))) throw new AppError('NOT_VOIDED', 'هذه العملية غير محذوفة', 409);
+      const last = await lastLive(c, ev.parcel_id);
+      // The operation must fit at the end of the live history: it is newer than the last live one and starts from its state.
+      const fits = last ? ev.id > last.id && ev.previous_status === last.new_status : ev.previous_status === null;
+      if (!fits) throw new AppError('CANNOT_RESTORE', 'لا يمكن استرجاع هذه العملية لأن حالة الطرد تغيّرت بعدها.', 409);
+      await c.query('DELETE FROM event_voids WHERE event_id=$1', [ev.id]);
+      await replayParcel(c, ev.parcel_id);
+      const tn = await parcelTn(c, ev.parcel_id);
+      await core.audit(c, admin.id, 'OPERATION_RESTORED', { eventId: ev.id, tracking: tn, type: ev.event_type, reason: why }, ip);
+      emit({ type: 'parcel', distributorId: ev.distributor_id, tracking: tn, action: 'CORRECTED' });
+      return { tracking: tn, status: (await getParcel(c, tn, false, true)).current_status };
+    });
+  };
+  // Edit = delete the distributor's operation and record the correct one in its place (by the admin, for that distributor).
+  core.correctEvent = async (admin, eventId, action, note, reason, password, ip) => {
+    await core.checkAdminPassword(admin, password, ip);
+    const why = needReason(reason);
+    const a = ACTIONS[action];
+    if (!a) throw new AppError('BAD_ACTION', 'إجراء غير صالح');
+    return tx(async (c, emit) => {
+      const ev0 = await c.one('SELECT event_type FROM parcel_events WHERE id=$1', [+eventId]);
+      if (!ev0) throw new AppError('NOT_FOUND', 'العملية غير موجودة', 404);
+      if (!['DELIVERED', 'CANCELLED', 'RETURN_DECLARED'].includes(ev0.event_type)) throw new AppError('NOT_EDITABLE', 'يمكن تعديل عمليات التوصيل والإلغاء والمرتجع فقط. للعمليات الأخرى استعمل الحذف.', 409);
+      const ev = await voidInTx(c, admin, +eventId, why);
+      const p = await c.one('SELECT * FROM parcels WHERE id=$1', [ev.parcel_id]);
+      if (!allowedActions(p.current_status).includes(action)) throw new AppError('INVALID_STATE', `لا يمكن تسجيل «${action}» من الحالة: ${STATUS_AR[p.current_status]}`, 409);
+      await addEvent(c, { parcel: p.id, assignmentId: p.current_assignment_id, type: a.event, prev: p.current_status, next: a.to, by: admin.id, distId: p.current_distributor_id, note: cleanNote(note) });
+      await setParcel(c, p, a.to, { distId: p.current_distributor_id, assignmentId: p.current_assignment_id });
+      await core.audit(c, admin.id, 'OPERATION_CORRECTED', { eventId: ev.id, tracking: p.tracking_number, from: ev.event_type, to: a.event, reason: why }, ip);
+      emit({ type: 'parcel', distributorId: p.current_distributor_id, tracking: p.tracking_number, action: 'CORRECTED' });
+      return { tracking: p.tracking_number, status: a.to };
+    });
+  };
 
   // ---------- unaccounted ----------
   core.markUnaccounted = (admin, list, note, ip) => tx(async (c, emit) => {
@@ -607,7 +778,7 @@ async function createCore(opts = {}) {
 
   // ---------- admin queries ----------
   core.dashboard = async () => {
-    const by = Object.fromEntries((await db.query('SELECT current_status s, COUNT(*)::int c FROM parcels GROUP BY current_status')).map((r) => [r.s, r.c]));
+    const by = Object.fromEntries((await db.query('SELECT current_status s, COUNT(*)::int c FROM parcels WHERE NOT removed GROUP BY current_status')).map((r) => [r.s, r.c]));
     const g = (s) => by[s] || 0;
     const total = Object.values(by).reduce((a, b) => a + b, 0);
     return {
@@ -616,30 +787,51 @@ async function createCore(opts = {}) {
       physicalWarehouse: g('IN_WAREHOUSE') + g('RETURNED_TO_WAREHOUSE'),
       withDistributors: g('ASSIGNED') + g('CANCELLED') + g('RETURN_PENDING'),
       perDistributor: await core.listDistributors(),
+      session: await sessionCounters(),
     };
   };
+  // Counters for the open session only (they start from zero when a session is opened), plus parcels carried over.
+  async function sessionCounters() {
+    const ses = await db.one('SELECT id, number, opened_at FROM work_sessions WHERE closed_at IS NULL');
+    if (!ses) return null;
+    const rows = await db.query(`SELECT e.event_type t, COUNT(*)::int n FROM parcel_events e WHERE e.timestamp >= $1 AND ${LIVE()} GROUP BY 1`, [ses.opened_at]);
+    const m = Object.fromEntries(rows.map((r) => [r.t, r.n]));
+    const carried = (await db.one(`SELECT COUNT(*)::int n FROM parcels p JOIN assignments a ON a.id=p.current_assignment_id
+      WHERE NOT p.removed AND p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING') AND a.assigned_at < $1`, [ses.opened_at])).n;
+    return { id: ses.id, number: ses.number, openedAt: ses.opened_at, registered: m.REGISTERED || 0, assigned: m.ASSIGNED || 0, delivered: m.DELIVERED || 0, cancelled: m.CANCELLED || 0,
+      returnsDeclared: m.RETURN_DECLARED || 0, received: m.RECEIVED_AT_WAREHOUSE || 0, carriedOver: carried };
+  }
   core.parcelDetail = async (raw) => {
-    const tn = normalizeTracking(raw); const p = await getParcel(db, tn);
+    const tn = normalizeTracking(raw); const p = await getParcel(db, tn, false, true);
     if (!p) throw new AppError('UNKNOWN_TRACKING', 'رقم تتبع غير معروف', 404);
-    const events = await db.query(`SELECT e.id, e.event_type type, e.previous_status "from", e.new_status "to", e.note, e.timestamp "at", e.client_time "clientTime", u.display_name "by", u.role "byRole", d.name distributor
-      FROM parcel_events e JOIN users u ON u.id=e.performed_by LEFT JOIN distributors d ON d.id=e.distributor_id WHERE e.parcel_id=$1 ORDER BY e.id`, [p.id]);
+    const all = await db.query(`SELECT e.id, e.event_type type, e.previous_status "from", e.new_status "to", e.note, e.timestamp "at", e.client_time "clientTime", u.display_name "by", u.role "byRole", d.name distributor,
+        v.voided_at "voidedAt", v.reason "voidReason", vu.display_name "voidedBy"
+      FROM parcel_events e JOIN users u ON u.id=e.performed_by LEFT JOIN distributors d ON d.id=e.distributor_id
+      LEFT JOIN event_voids v ON v.event_id=e.id LEFT JOIN users vu ON vu.id=v.voided_by WHERE e.parcel_id=$1 ORDER BY e.id`, [p.id]);
+    const events = all.filter((e) => !e.voidedAt);
+    const lastLiveEv = events.at(-1);
+    const nextVoided = all.find((e) => e.voidedAt && (!lastLiveEv || e.id > lastLiveEv.id));
+    const restorableId = nextVoided && (lastLiveEv ? nextVoided.from === lastLiveEv.to : nextVoided.from === null) ? nextVoided.id : null;
     const last = (t) => [...events].reverse().find((e) => e.type === t)?.at ?? null;
     return {
-      tracking: p.tracking_number, status: p.current_status, statusAr: STATUS_AR[p.current_status], custody: p.custody,
+      tracking: p.tracking_number, status: p.current_status, statusAr: STATUS_AR[p.current_status], custody: p.custody, removed: !!p.removed,
+      history: all, deletableId: lastLiveEv?.id ?? null, restorableId,
+      editableId: lastLiveEv && ['DELIVERED', 'CANCELLED', 'RETURN_DECLARED'].includes(lastLiveEv.type) ? lastLiveEv.id : null,
       responsible: await distName(db, p.current_distributor_id), lastDistributor: [...events].reverse().find((e) => e.distributor)?.distributor ?? null, registeredAt: p.created_at,
       assignedAt: last('ASSIGNED'), deliveredAt: last('DELIVERED'), cancelledAt: last('CANCELLED'),
       returnDeclaredAt: last('RETURN_DECLARED'), receivedAt: last('RECEIVED_AT_WAREHOUSE'), events,
       receipts: await db.query(`SELECT r.id, r.batch_id "batchId", r.received_at "receivedAt", r.previous_status "previousStatus", r.note, u.display_name "receivedBy", d.name "previousDistributor"
-        FROM warehouse_receipts r JOIN users u ON u.id=r.received_by LEFT JOIN distributors d ON d.id=r.previous_distributor_id WHERE r.parcel_id=$1 ORDER BY r.id`, [p.id]),
+        FROM warehouse_receipts r JOIN users u ON u.id=r.received_by LEFT JOIN distributors d ON d.id=r.previous_distributor_id WHERE r.parcel_id=$1
+        AND (r.event_id IS NULL OR NOT EXISTS (SELECT 1 FROM event_voids v WHERE v.event_id=r.event_id)) ORDER BY r.id`, [p.id]),
     };
   };
   core.searchParcels = async (q) => {
     const s = String(q ?? '').trim(); if (!s) return [];
     return (await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor FROM parcels p LEFT JOIN distributors d ON d.id=p.current_distributor_id
-      WHERE p.tracking_number ILIKE $1 ORDER BY p.tracking_number LIMIT 30`, [likeArg(s)])).map((r) => ({ ...r, statusAr: STATUS_AR[r.status] }));
+      WHERE p.tracking_number ILIKE $1 AND NOT p.removed ORDER BY p.tracking_number LIMIT 30`, [likeArg(s)])).map((r) => ({ ...r, statusAr: STATUS_AR[r.status] }));
   };
   core.parcelsByDistributor = async (distributorId, status) => {
-    const where = ['p.current_distributor_id = $1']; const args = [distributorId];
+    const where = ['p.current_distributor_id = $1', 'NOT p.removed']; const args = [distributorId];
     if (status === 'OUTSTANDING') where.push(`p.current_status IN ${OPEN}`);
     else if (status) { args.push(status); where.push('p.current_status=$2'); }
     return (await db.query(`SELECT p.tracking_number tracking, p.current_status status, p.updated_at "updatedAt" FROM parcels p WHERE ${where.join(' AND ')} ORDER BY p.updated_at DESC LIMIT 1000`, args))
@@ -647,7 +839,7 @@ async function createCore(opts = {}) {
   };
   // Filtered search (admin): status, distributor (0 = warehouse / none), date range on a chosen date, text.
   core.queryParcels = async ({ status, distributorId, from, to, dateField = 'updated', q, limit = 200, offset = 0 } = {}) => {
-    const where = ['TRUE']; const args = [];
+    const where = ['NOT p.removed']; const args = [];
     const p = (v) => { args.push(v); return `$${args.length}`; };
     const statuses = String(status || '').split(',').filter((x) => STATUS_AR[x]);
     if (statuses.length) where.push(`p.current_status = ANY(${p(statuses)}::text[])`);
@@ -667,7 +859,7 @@ async function createCore(opts = {}) {
     return { total, parcels };
   };
   core.listParcelsByStatus = async (status, limit = 500) =>
-    (await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, p.updated_at "updatedAt" FROM parcels p LEFT JOIN distributors d ON d.id=p.current_distributor_id WHERE p.current_status=$1 ORDER BY p.updated_at DESC LIMIT $2`, [status, Math.min(+limit || 500, 2000)]))
+    (await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, p.updated_at "updatedAt" FROM parcels p LEFT JOIN distributors d ON d.id=p.current_distributor_id WHERE p.current_status=$1 AND NOT p.removed ORDER BY p.updated_at DESC LIMIT $2`, [status, Math.min(+limit || 500, 2000)]))
       .map((r) => ({ ...r, statusAr: STATUS_AR[r.status] }));
   core.eventLog = ({ distributorId, type, date, q, limit = 100, offset = 0 } = {}) => {
     const where = ['TRUE']; const args = [];
@@ -677,8 +869,11 @@ async function createCore(opts = {}) {
     if (date) { const r = tzu.localDayRange(core.getTimezone(), date); where.push(`e.timestamp>=${p(r.start)} AND e.timestamp<${p(r.end)}`); }
     if (q) where.push(`p.tracking_number ILIKE ${p(likeArg(q))}`);
     const lim = p(Math.min(+limit || 100, 500)); const off = p(Math.max(+offset || 0, 0));
-    return db.query(`SELECT e.id, p.tracking_number tracking, e.event_type type, e.previous_status "from", e.new_status "to", e.note, e.timestamp "at", u.display_name "by", d.name distributor
+    return db.query(`SELECT e.id, p.tracking_number tracking, e.event_type type, e.previous_status "from", e.new_status "to", e.note, e.timestamp "at", u.display_name "by", d.name distributor,
+        v.voided_at "voidedAt", v.reason "voidReason",
+        (v.event_id IS NULL AND e.id = (SELECT MAX(x.id) FROM parcel_events x WHERE x.parcel_id=e.parcel_id AND ${LIVE('x')})) "isLast"
       FROM parcel_events e JOIN parcels p ON p.id=e.parcel_id JOIN users u ON u.id=e.performed_by LEFT JOIN distributors d ON d.id=e.distributor_id
+      LEFT JOIN event_voids v ON v.event_id=e.id
       WHERE ${where.join(' AND ')} ORDER BY e.id DESC LIMIT ${lim} OFFSET ${off}`, args);
   };
   core.auditLog = (limit = 200) => db.query('SELECT a.id,a.timestamp,a.action,a.details,u.display_name "user" FROM audit_log a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT $1', [Math.min(+limit || 200, 1000)]);
@@ -691,7 +886,7 @@ async function createCore(opts = {}) {
     const rows = await db.query(`SELECT a.id aid, a.distributor_id "distId", d.name "distName", a.assigned_at "assignedAt", p.tracking_number tracking,
         le.new_status st, le.timestamp "stAt", le.note
       FROM assignments a JOIN parcels p ON p.id=a.parcel_id JOIN distributors d ON d.id=a.distributor_id
-      LEFT JOIN LATERAL (SELECT e.new_status, e.timestamp, e.note FROM parcel_events e WHERE e.assignment_id=a.id AND e.timestamp<$1 ORDER BY e.id DESC LIMIT 1) le ON TRUE
+      LEFT JOIN LATERAL (SELECT e.new_status, e.timestamp, e.note FROM parcel_events e WHERE e.assignment_id=a.id AND e.timestamp<$1 AND ${LIVE()} ORDER BY e.id DESC LIMIT 1) le ON TRUE
       WHERE a.assigned_at<$1 ${distributorId ? 'AND a.distributor_id=$2' : ''} ORDER BY a.id`, args);
     return rows.filter((r) => r.st && r.st !== 'IN_WAREHOUSE' && !((r.st === 'DELIVERED' || r.st === 'RETURNED_TO_WAREHOUSE') && r.stAt < startIso))
       .map((r) => ({ ...r, carried: r.assignedAt < startIso }));
@@ -710,15 +905,15 @@ async function createCore(opts = {}) {
     const tz = core.getTimezone();
     const { start, end } = tzu.localDayRange(tz, date);
     const rows = await scope(start, end);
-    const dists = await db.query('SELECT id,name,active FROM distributors ORDER BY id');
+    const dists = await db.query('SELECT id,name,active,deleted_at FROM distributors ORDER BY id');
     const list = dists.map((d) => ({ distributorId: d.id, name: d.name, active: !!d.active, ...countScope(rows.filter((r) => r.distId === d.id)) }))
-      .filter((r) => r.active || r.scope > 0);
+      .filter((r) => (r.active && !dists.find((d) => d.id === r.distributorId).deleted_at) || r.scope > 0);
     const totals = countScope(rows);
     const pick = (f) => rows.filter(f).map((r) => ({ tracking: r.tracking, distributor: r.distName, at: r.stAt, note: r.note }));
-    const g = await db.query(`SELECT st, COUNT(*)::int c FROM (SELECT (SELECT e.new_status FROM parcel_events e WHERE e.parcel_id=p.id AND e.timestamp<$1 ORDER BY e.id DESC LIMIT 1) st
+    const g = await db.query(`SELECT st, COUNT(*)::int c FROM (SELECT (SELECT e.new_status FROM parcel_events e WHERE e.parcel_id=p.id AND e.timestamp<$1 AND ${LIVE()} ORDER BY e.id DESC LIMIT 1) st
       FROM parcels p WHERE p.created_at<$1) x WHERE st IS NOT NULL GROUP BY st`, [end]);
     const byStatus = Object.fromEntries(g.map((r) => [r.st, r.c]));
-    const grandTotal = (await db.one('SELECT COUNT(*)::int c FROM parcels WHERE created_at<$1', [end])).c;
+    const grandTotal = g.reduce((a, r) => a + r.c, 0); // parcels with at least one live operation before the day's end
     const rowOk = (c) => c.scope === c.delivered + c.returned + c.outstanding + c.unaccounted;
     return {
       date, timezone: tz, range: { start, end }, rows: list, totals,

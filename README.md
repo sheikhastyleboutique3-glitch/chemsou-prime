@@ -55,6 +55,12 @@ Backup: in Neon, use *Branches* / point-in-time restore, or run `pg_dump "$DATAB
 
 Other features: filtered search (status, distributor / warehouse, date range, text) with CSV export; Bluetooth/USB keyboard-mode scanners (Arabic and AZERTY layouts handled); label printing (Code 128 + QR) on Bluetooth LE ESC/POS printers or system print; automatic app reload after each deploy, and an in-app notice when a newer APK is published.
 
+## Corrections (admin)
+
+- **Delete / edit an operation:** on the parcel page or in a distributor's activity, the latest operation of a parcel can be deleted (🗑) or, for delivered / cancelled / return, replaced by the correct one (✏️). Earlier operations: delete the later ones first. Each requires the admin password and a reason. Deleted operations stay visible struck out and can be restored (↩). State, counters, reports and Z reports are rebuilt from the remaining operations; a closed Z report affected by a correction is marked «مُعدَّل» with its original numbers.
+- **Distributors:** edit name and username; delete a distributor once nothing is left in their custody (their name stays in history).
+- **Sessions:** the home screen shows counters for the open session only (starting from zero) plus parcels carried over. A session with no operations can be deleted; others can be hidden (and shown again).
+
 ## Status model
 
 | Status | Meaning | Physical custody |
@@ -93,10 +99,12 @@ Allowed transitions are stored in the `status_transitions` table, and a trigger 
 ## Tests
 
 ```bash
-npm test                 # 24 tests: full 200-parcel scenario, permissions, DB integrity, concurrency, HTTP security, SSE scoping, pg driver
+npm test                 # 32 tests: full 200-parcel scenario, permissions, DB integrity, concurrency, HTTP security, SSE scoping, pg driver
 CHROME_PATH=/path/to/chrome npm run test:e2e   # 27 real-browser checks (below)
 CHROME_PATH=… node test/e2e/e2e-hw.js          # 33 checks: Bluetooth scanners, labels/printing, auto-update, multi-select
-CHROME_PATH=… node test/e2e/e2e-flow.js        # 19 checks: sessions/Z report, intake-first, filters, phone width
+CHROME_PATH=… node test/e2e/e2e-flow.js        # 22 checks: sessions/Z report, intake-first, direct mode, filters, phone width
+CHROME_PATH=… node test/e2e/e2e-edit.js        # 22 checks: delete/restore/edit operations, distributors, sessions
+CHROME_PATH=… node test/e2e/e2e-nav.js         # 12 checks: back button, back key closes dialogs/camera
 ```
 
 The browser test starts the real server with the 200-parcel demo data. It feeds **real Code 128 barcode video** to Chromium's camera through `--use-file-for-fake-video-capture`, so the full camera → decoder → API pipeline runs. It checks: continuous admin scanning with no duplicate assignments, distributor scan of an own parcel vs another distributor's parcel, the three action buttons, delivery, the offline queue and sync, RECEIVER, the reconciled daily report, RTL, and access control. Demo data only: `DATA_DIR=/tmp/demo npm run seed:demo` (local PGlite; refuses to overwrite an existing DB).

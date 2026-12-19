@@ -60,7 +60,9 @@ const config = {
   webDir: 'www',
   server: { url: server, cleartext: false, allowNavigation: [url.host], errorPath: 'error.html' },
   // The web app reads this to know which APK build is installed and to offer newer ones.
-  android: { allowMixedContent: false, appendUserAgent: `ChemsouPrimeApk/${build}` },
+  // adjustMarginsForEdgeToEdge 'auto': on Android 15+ (edge-to-edge enforced) keep the page out from under the
+  // status bar (date/time) and the navigation/gesture bar.
+  android: { allowMixedContent: false, appendUserAgent: `ChemsouPrimeApk/${build}`, adjustMarginsForEdgeToEdge: 'auto' },
 };
 fs.writeFileSync(path.join(__dirname, 'capacitor.config.json'), JSON.stringify(config, null, 2));
 

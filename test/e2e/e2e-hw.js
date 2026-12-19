@@ -111,7 +111,7 @@ async function hidScan(page, text, layout = 'us') {
     let reloaded = false; for (let i = 0; i < 30 && !reloaded; i++) { await sleep(1000); reloaded = await page.evaluate(() => !window.__beforeUpdate).catch(() => false); }
     check('page reloads itself after the server is updated (no user action)', reloaded);
     await page.waitForSelector('.stats', { timeout: 15000 }).catch(() => {});
-    check('still logged in after the automatic reload', (await page.locator('.stats').count()) === 1);
+    check('still logged in after the automatic reload', (await page.locator('.stats').count()) >= 1);
     // while a dialog is open, the reload waits and shows a banner instead
     await page.click('.bottom-nav a[data-href="#/distributors"]'); await page.waitForSelector('h2:has-text("إدارة الموزعين")');
     await page.click('.list-item >> nth=0'); await page.click('button:has-text("تعديل الاسم")'); await page.waitForSelector('.overlay');
