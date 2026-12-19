@@ -35,13 +35,20 @@ const { createApp } = require('./http');
   const version = (process.env.RENDER_GIT_COMMIT || '').slice(0, 12) || `local-${Date.now().toString(36)}`;
   const repo = process.env.GITHUB_REPO || 'sheikhastyleboutique3-glitch/chemsou-prime';
   let apkCache = { at: 0, value: null };
-  // Latest published APK (GitHub Releases tagged apk-N), cached for 30 minutes.
+  const APK_TTL = 10 * 60 * 1000;
+  // Latest published APK (GitHub Releases tagged apk-N), cached for 10 minutes.
   const apkInfo = async () => {
-    if (Date.now() - apkCache.at < 30 * 60 * 1000) return apkCache.value;
+    if (Date.now() - apkCache.at < APK_TTL) return apkCache.value;
     apkCache.at = Date.now();
     try {
       const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'chemsou-prime' }, signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return apkCache.value;
+      if (!r.ok) {
+        // Fallback when the GitHub API is rate-limited (shared hosting IPs): the /releases/latest page redirects to its tag.
+        const l = await fetch(`https://github.com/${repo}/releases/latest`, { redirect: 'manual', headers: { 'User-Agent': 'chemsou-prime' }, signal: AbortSignal.timeout(5000) });
+        const m = /\/releases\/tag\/apk-(\d+)$/.exec(l.headers.get('location') || '');
+        if (m) apkCache.value = { build: +m[1], url: `https://github.com/${repo}/releases/download/apk-${m[1]}/chemsou-prime-${m[1]}.apk` };
+        return apkCache.value;
+      }
       const best = (await r.json()).map((rel) => ({ build: +((/^apk-(\d+)$/.exec(rel.tag_name) || [])[1] || 0), draft: rel.draft, asset: (rel.assets || []).find((a) => /\.apk$/.test(a.name)) }))
         .filter((x) => x.build && x.asset && !x.draft).sort((a, b) => b.build - a.build)[0];
       apkCache.value = best ? { build: best.build, url: best.asset.browser_download_url } : null;
