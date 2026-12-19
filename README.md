@@ -50,7 +50,7 @@ Backup: in Neon, use *Branches* / point-in-time restore, or run `pg_dump "$DATAB
 2. **إدخال للمستودع:** scan every parcel that arrives (camera, Bluetooth scanner, manual entry or paste). By default only parcels taken in can be assigned. On the assignment page, «⚡ إدخال وتوزيع مباشر» takes a new parcel in and assigns it in one scan; when it comes back, RECEIVER puts it into warehouse stock.
 3. **توزيع:** choose a distributor and scan.
 4. **Distributors** see their own parcels with status filters. They can act on one parcel, or select several (select all, scan, or manual entry), see how many are selected, and apply «تم التوصيل / تم الإلغاء / مرتجع» to all of them.
-5. **RECEIVER:** scan physically returned parcels.
+5. **RECEIVER:** scan each returned parcel: the scan itself is the receipt (no declaration from the distributor and no extra confirmation). Only a parcel of another distributor than the one selected, or an unaccounted one, waits for review. A receipt scanned by mistake can be undone.
 6. **Close the session** to issue a numbered, permanent **Z report**: movements, stock at opening and closing, a per-distributor breakdown, parcels still out, and a per-status check that opening + in − out = closing.
 
 Other features: filtered search (status, distributor / warehouse, date range, text) with CSV export; Bluetooth/USB keyboard-mode scanners (Arabic and AZERTY layouts handled); label printing (Code 128 + QR) on Bluetooth LE ESC/POS printers or system print; automatic app reload after each deploy, and an in-app notice when a newer APK is published.

@@ -1,4 +1,4 @@
-import { h, clear, toast, state, beep } from './util.js';
+import { h, clear, toast, state, beep, stripEmoji } from './util.js';
 
 // System notifications for workflow events, with the PHONE'S DEFAULT notification sound and vibration.
 // - Android APK: native notifications (Capacitor LocalNotifications) on a high-importance channel with no custom
@@ -7,6 +7,8 @@ import { h, clear, toast, state, beep } from './util.js';
 // Delivered while the app is open or in the background. When the app is fully closed, nothing can arrive.
 
 const CHANNEL = 'cp-workflow';
+// Arabic count: 1 طرد, 2 طردين, 3-10 N طرود, 11+ N طرداً
+const parcels = (n) => (n === 1 ? 'طرد' : n === 2 ? 'طردين' : n <= 10 ? `${n} طرود` : `${n} طرداً`);
 export const EVENTS = {
   ADMIN: [['delivered', 'تم التوصيل من موزع'], ['cancelled', 'إلغاء من موزع'], ['returned', 'إعلان مرتجع من موزع']],
   DISTRIBUTOR: [['assigned', 'طرود جديدة مسندة إليّ'], ['unassigned', 'طرد أُعيد للمستودع'], ['corrected', 'تعديل المدير لعملية على طرد'], ['returns_received', 'استلام مرتجعاتي في المستودع']],
@@ -42,17 +44,18 @@ export async function enableNotifications() {
 
 let nextId = Math.floor(Date.now() / 1000) % 100000;
 /** Show one system notification (if the user allowed it). url = screen to open when tapped. */
-export async function notify(title, body, { url = '#/', tag } = {}) {
-  try { navigator.vibrate?.([200, 100, 200]); } catch { /* ignore */ }
+export async function notify(title, body, { url = '#/', tag, id, silentUpdate = false } = {}) {
+  title = stripEmoji(title); body = stripEmoji(body); // the system shows the app icon; emoji look unprofessional there
+  if (!silentUpdate) { try { navigator.vibrate?.([200, 100, 200]); } catch { /* ignore */ } }
   const ln = native();
   if ((await permissionState()) !== 'granted') { toast(`${title} — ${body}`, 'info', 5000); beep('ok'); return false; } // not allowed: in-app notice instead
   if (ln) {
     await ensureChannel(ln);
-    await ln.schedule({ notifications: [{ id: ++nextId, title, body, channelId: CHANNEL, extra: { url }, autoCancel: true }] });
+    await ln.schedule({ notifications: [{ id: id || ++nextId, title, body, channelId: CHANNEL, extra: { url }, autoCancel: true }] }); // same id = updated in place
     return true;
   }
   if (!('Notification' in window) || Notification.permission !== 'granted') return false;
-  const opts = { body, tag: tag || `cp-${nextId++}`, renotify: true, vibrate: [200, 100, 200], icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', lang: 'ar', dir: 'rtl', data: { url } };
+  const opts = { body, tag: tag || `cp-${nextId++}`, renotify: !silentUpdate, vibrate: [200, 100, 200], icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', lang: 'ar', dir: 'rtl', data: { url } };
   const reg = await navigator.serviceWorker?.getRegistration?.();
   if (reg) await reg.showNotification(title, opts); else new Notification(title, opts);
   return true;
@@ -60,12 +63,16 @@ export async function notify(title, body, { url = '#/', tag } = {}) {
 // Tapping a native notification opens the screen it refers to.
 native()?.addListener?.('localNotificationActionPerformed', (a) => { const u = a?.notification?.extra?.url; if (u) location.hash = u; });
 
-// Group bursts (e.g. 5 deliveries in a few seconds) into one notification per distributor and type.
+// Fast grouping: the FIRST event of a burst is shown immediately; further events of the same distributor and type within
+// 15 s update that same notification in place (same id / tag) with the new count, instead of piling up.
 const groups = new Map();
-function grouped(key, delay, build) {
-  const g = groups.get(key) || { items: [] };
-  clearTimeout(g.t); groups.set(key, g);
-  return (item) => { g.items.push(item); clearTimeout(g.t); g.t = setTimeout(() => { groups.delete(key); const [t, b, url] = build(g.items); notify(t, b, { url, tag: key }); }, delay); };
+function groupedNow(key, item, build) {
+  const now = Date.now();
+  let g = groups.get(key);
+  if (!g || now - g.at > 15000) { g = { items: [], id: ++nextId }; groups.set(key, g); }
+  g.at = now; g.items.push(item);
+  const [t, b, url] = build(g.items);
+  notify(t, b, { url, tag: key, id: g.id, silentUpdate: g.items.length > 1 });
 }
 
 /** Called for every realtime event; decides what this user is notified about. */
@@ -76,18 +83,18 @@ export function handleRealtimeForNotifications(e) {
     const map = { DELIVERED: ['delivered', 'تم توصيل', '✅'], CANCELLED: ['cancelled', 'تم إلغاء', '🚫'], RETURN_DECLARED: ['returned', 'مرتجع معلن:', '↩️'] };
     if (e.type === 'parcel' && map[e.action]) {
       const [k, verb, icon] = map[e.action]; if (!p[k]) return;
-      grouped(`${k}|${e.distributorName}`, 4000, (items) => [
-        `${icon} ${e.distributorName}: ${verb} ${items.length === 1 ? 'طرد' : `${items.length} طرود`}`,
+      groupedNow(`${k}|${e.distributorName}`, e.tracking, (items) => [
+        `${icon} ${e.distributorName}: ${verb} ${parcels(items.length)}`,
         items.slice(0, 6).join('، ') + (items.length > 6 ? '…' : ''),
         items.length === 1 ? `#/search/${encodeURIComponent(items[0])}` : '#/log',
-      ])(e.tracking);
+      ]);
     }
     return;
   }
-  if (e.type === 'assigned' && e.count && p.assigned) notify('📦 طرود جديدة', `أُسند إليك ${e.count} ${e.count === 1 ? 'طرد' : 'طرود'}`, { url: '#/' });
+  if (e.type === 'assigned' && e.count && p.assigned) notify('📦 طرود جديدة', `أُسند إليك ${parcels(e.count)}`, { url: '#/' });
   if (e.type === 'unassigned' && p.unassigned) notify('↩️ طرد أُعيد للمستودع', `الطرد ${e.tracking} لم يعد في عهدتك`, { url: '#/' });
   if (e.type === 'parcel' && e.action === 'CORRECTED' && p.corrected) notify('✏️ تعديل من المدير', `عدّل المدير عملية على الطرد ${e.tracking}`, { url: `#/p/${encodeURIComponent(e.tracking)}` });
-  if (e.type === 'returns_received' && p.returns_received) notify('🏬 تم استلام مرتجعاتك', `استلم المستودع ${e.count} ${e.count === 1 ? 'طرد' : 'طرود'} منك`, { url: '#/history' });
+  if (e.type === 'returns_received' && p.returns_received) notify('🏬 تم استلام مرتجعاتك', `استلم المستودع ${parcels(e.count)} منك`, { url: '#/history' });
 }
 
 /** Settings card: enable, choose events, send a test. */

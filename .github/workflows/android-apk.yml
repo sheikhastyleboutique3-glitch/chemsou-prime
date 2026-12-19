@@ -68,6 +68,7 @@ jobs:
         run: |
           npx cap add android
           node configure.js --patch-manifest
+          npx capacitor-assets generate --android   # launcher icons, adaptive icon and splash from android-app/assets
           npx cap sync android
 
       - name: Select signing key

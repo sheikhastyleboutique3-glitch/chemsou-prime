@@ -53,8 +53,8 @@ setUnauthorizedHandler(() => { if (state.user) { state.user = null; stopRealtime
 
 // ---------------- shell ----------------
 const NAV = {
-  ADMIN: [['🏠', 'الرئيسية', '#/'], ['📥', 'إدخال', '#/stockin'], ['📦', 'توزيع', '#/assign'], ['↩️', 'RECEIVER', '#/receiver'], ['👥', 'الموزعون', '#/distributors'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
-  DISTRIBUTOR: [['📦', 'طرودي', '#/'], ['📷', 'سكان الباركود', '#/scan'], ['🧾', 'سجل العمليات', '#/history'], ['👤', 'حسابي', '#/account']],
+  ADMIN: [['🏠', 'الرئيسية', '#/'], ['📥', 'إدخال', '#/stockin'], ['🚚', 'توزيع', '#/assign'], ['📬', 'RECEIVER', '#/receiver'], ['👥', 'الموزعون', '#/distributors'], ['🔎', 'البحث', '#/search'], ['📊', 'التقارير', '#/reports'], ['⚙️', 'الإعدادات', '#/settings']],
+  DISTRIBUTOR: [['📦', 'طرودي', '#/'], ['📷', 'سكان', '#/scan'], ['🧾', 'السجل', '#/history'], ['👤', 'حسابي', '#/account']],
 };
 let main, banner, backBtn;
 // Where "back" goes when there is no previous page inside the app (e.g. the app was opened on a deep link).
@@ -70,7 +70,7 @@ function shell() {
   const nav = h('nav', { class: 'bottom-nav' }, NAV[state.user.role].map(([i, l, href]) => h('a', { href, 'data-href': href }, h('span', { class: 'ni' }, i), h('span', { class: 'nl' }, l))));
   clear(app).append(
     h('header', { class: 'top' }, h('div', { class: 'brand' }, (backBtn = h('button', { class: 'back-btn', type: 'button', hidden: '', 'aria-label': 'رجوع', onClick: goBack }, '→ رجوع')), h('img', { src: '/icons/icon.svg', alt: '' }), h('strong', null, 'Chemsou Prime')),
-      h('div', { class: 'row gap' }, h('span', { class: 'muted who' }, state.user.displayName), h('button', { class: 'icon-btn', title: 'السمة', onClick: cycleTheme }, '🌓'), h('button', { class: 'icon-btn', title: 'خروج', onClick: logout }, '⎋'))),
+      h('div', { class: 'row gap' }, h('span', { class: 'muted who' }, state.user.displayName), h('button', { class: 'icon-btn', title: 'السمة', onClick: cycleTheme }, '🌓'), h('button', { class: 'icon-btn', title: 'خروج', 'aria-label': 'خروج', onClick: logout }, '⎋'))),
     banner, main, nav);
   paintBanner();
 }
@@ -103,7 +103,7 @@ async function route() {
   document.querySelectorAll('.bottom-nav a').forEach((a) => a.classList.toggle('on', a.dataset.href === (hash ? '#/' + hash.split('/')[0] : '#/')));
   clear(main);
   if (!fn) { location.hash = '#/'; return; }
-  const content = h('div'); main.append(content);
+  const content = clear(h('div')); main.append(content); // clear() makes append() skip empty values
   try { view = (await fn(content, ...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))))) || null; }
   catch (e) { content.append(h('div', { class: 'notice bad' }, e.message), h('button', { class: 'btn', onClick: route }, 'إعادة المحاولة')); }
   window.scrollTo(0, 0);

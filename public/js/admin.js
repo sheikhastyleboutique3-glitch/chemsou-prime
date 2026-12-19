@@ -3,7 +3,7 @@ import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner, sessionsListView } from './session.js';
-import { adminHistory, opButtons } from './ops.js';
+import { adminHistory, opButtons, deleteOp } from './ops.js';
 import { versionCard } from './update.js';
 import { notificationsCard, notificationPrompt } from './notify.js';
 
@@ -28,7 +28,7 @@ export async function homeView(root) {
         stat('مرتجعات بانتظار الاستلام', d.returnPending, 'bad', '#/list/RETURN_PENDING'), stat('المرتجعات المستلمة', d.returned, 'good', '#/list/RETURNED_TO_WAREHOUSE'),
         stat('طرود غير محسومة', d.unaccounted, d.unaccounted ? 'bad' : '', '#/list/UNACCOUNTED')),
       h('p', { class: 'muted' }, `المخزون الفعلي بالمستودع: ${d.physicalWarehouse} · العهدة الفعلية عند الموزعين: ${d.withDistributors} · المجموع يطابق: ${d.total}`),
-      h('div', { class: 'quick' }, [['📥', '1. إدخال للمستودع', '#/stockin'], ['📦', '2. توزيع الطرود', '#/assign'], ['↩️', '3. RECEIVER – استلام المرتجعات', '#/receiver'], ['👥', 'إدارة الموزعين', '#/distributors'], ['🔎', 'البحث والفلاتر', '#/search'], ['📊', 'الجلسات وتقارير Z', '#/reports'], ['🧾', 'سجل العمليات', '#/log'], ['🏷️', 'طباعة ملصقات', '#/labels']]
+      h('div', { class: 'quick' }, [['📥', '1. إدخال للمستودع', '#/stockin'], ['🚚', '2. توزيع الطرود', '#/assign'], ['📬', '3. RECEIVER – استلام المرتجعات', '#/receiver'], ['👥', 'إدارة الموزعين', '#/distributors'], ['🔎', 'البحث والفلاتر', '#/search'], ['📊', 'الجلسات وتقارير Z', '#/reports'], ['🧾', 'سجل العمليات', '#/log'], ['🏷️', 'طباعة ملصقات', '#/labels']]
         .map(([i, t, href]) => h('a', { class: 'quick-item', href }, h('span', { class: 'qi' }, i), t))),
       h('h3', null, 'الموزعون'),
       table(['الموزع', 'في العهدة', 'غير محسوم', 'الحالة'], d.perDistributor.map((x) => h('tr', { class: 'click', onClick: () => { location.hash = `#/distributor/${x.id}`; } }, h('td', null, x.name), h('td', null, x.custody), h('td', null, x.unaccounted), h('td', null, x.active ? 'مفعّل' : 'موقوف')))));
@@ -178,58 +178,68 @@ export async function assignView(root) {
 }
 
 // ============ RECEIVER ============
-const RKEY = 'cp_receiver_session';
+const RKEY = 'cp_receiver_review'; const DKEY = 'cp_receiver_done';
+// RECEIVER: the admin's scan IS the physical receipt. A normal scan is received at once (no distributor declaration
+// and no extra confirmation needed). Only unusual parcels (another distributor than the one expected, or unaccounted)
+// wait in a review list for an explicit «استلام».
 export async function receiverView(root) {
   const { distributors } = await get('/api/admin/distributors');
-  let expected = ''; let items = []; try { items = JSON.parse(localStorage.getItem(RKEY) || '[]'); } catch { items = []; }
-  const save = () => localStorage.setItem(RKEY, JSON.stringify(items));
-  const counters = []; const listBox = h('div', { class: 'list' });
+  const load = (k) => { try { return JSON.parse(sessionStorage.getItem(k) || localStorage.getItem(k) || '[]'); } catch { return []; } };
+  let expected = ''; let review = load(RKEY); let done = load(DKEY);
+  const save = () => { localStorage.setItem(RKEY, JSON.stringify(review)); sessionStorage.setItem(DKEY, JSON.stringify(done.slice(0, 500))); };
+  const counters = []; const doneBox = h('div', { class: 'list' }); const reviewBox = h('div');
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
+  const noteIn = h('input', { class: 'input', placeholder: 'ملاحظة (اختياري) للطرود الممسوحة الآن', dir: 'auto', maxlength: '300' });
   const paint = () => {
-    const by = {}; items.forEach((i) => { by[i.distributorName || '—'] = (by[i.distributorName || '—'] || 0) + 1; });
-    const review = items.filter((i) => i.requiresConfirm && !i.confirmed).length;
-    counters.forEach((el) => clear(el).append(h('strong', null, 'RECEIVER SESSION'), h('div', { class: 'grid4' }, stat('جاهز للاستلام', items.length, 'good'), stat('بحاجة مراجعة', review, review ? 'bad' : '')),
-      h('div', { class: 'muted' }, Object.entries(by).map(([n, c]) => `${n}: ${c}`).join(' · ') || 'لا توجد طرود بعد')));
-    clear(listBox).append(...items.map((it) => h('div', { class: `list-item col ${it.requiresConfirm && !it.confirmed ? 'review' : ''}` },
-      h('div', { class: 'row between' }, mono(it.tracking), h('span', null, it.distributorName || '—'), statusBadge(it.previousStatus), h('button', { class: 'btn small', onClick: () => { items = items.filter((x) => x.tracking !== it.tracking); save(); paint(); } }, '✕')),
-      it.warnings.map((w) => h('div', { class: 'warn-line' }, '⚠️ ', w)),
-      it.requiresConfirm ? h('label', { class: 'row gap' }, h('input', { type: 'checkbox', checked: it.confirmed, onChange: (e) => { it.confirmed = e.target.checked; save(); paint(); } }), 'راجعت الطرد وأؤكد استلامه') : null,
-      h('input', { class: 'input small', placeholder: 'ملاحظة داخلية (اختياري)', value: it.note || '', dir: 'auto', maxlength: '300', onChange: (e) => { it.note = e.target.value; save(); } }))));
-    commitBtn.disabled = items.length === 0;
+    const by = {}; done.forEach((i) => { by[i.distributorName || '—'] = (by[i.distributorName || '—'] || 0) + 1; });
+    counters.forEach((el) => clear(el).append(h('strong', null, 'RECEIVER'), h('div', { class: 'grid4' }, stat('استُلم', done.length, 'good'), stat('بحاجة مراجعة', review.length, review.length ? 'bad' : '')),
+      h('div', { class: 'muted' }, Object.entries(by).map(([n, c]) => `${n}: ${c}`).join(' · ') || 'لم يُستلم أي طرد بعد')));
+    clear(reviewBox).append(review.length ? [h('h3', null, `بحاجة مراجعة (${review.length})`), h('div', { class: 'list' }, review.map((it) => h('div', { class: 'list-item col review' },
+      h('div', { class: 'row between' }, mono(it.tracking), h('span', null, it.distributorName || '—'), statusBadge(it.previousStatus)),
+      it.warnings.map((w) => h('div', { class: 'warn-line' }, '⚠ ', w)),
+      h('div', { class: 'row gap' },
+        h('button', { class: 'btn small good', onClick: () => receive(it, true) }, '✔ استلام'),
+        h('button', { class: 'btn small', onClick: () => { review = review.filter((x) => x.tracking !== it.tracking); save(); paint(); } }, '✕ إزالة')))))] : null);
+    clear(doneBox).append(...done.slice(0, 300).map((it) => h('div', { class: 'list-item r-ASSIGNED' }, mono(it.tracking), h('span', { class: 'small' }, it.distributorName || '—'), h('span', { class: 'muted small' }, fmt(it.at)),
+      h('button', { class: 'btn small', title: 'تراجع عن الاستلام', onClick: () => undo(it) }, '↩'))));
   };
+  async function receive(it, confirmed) {
+    try {
+      const r = await post('/api/admin/receive/commit', { items: [{ tracking: it.tracking, confirmed, note: noteIn.value, expectedDistributorId: it.expectedDistributorId }] });
+      const res = r.results[0];
+      if (res.result !== 'RECEIVED') return { kind: 'err', message: res.message || res.result };
+      review = review.filter((x) => x.tracking !== it.tracking);
+      done.unshift({ tracking: it.tracking, distributorName: it.distributorName, at: new Date().toISOString() }); save(); paint();
+      return { kind: 'ok', message: `${it.distributorName || ''} · استُلم في المستودع` };
+    } catch (e) { return { kind: 'err', message: errMsg(e) }; }
+  }
+  async function undo(it) {
+    const d = await get(`/api/admin/parcels/${encodeURIComponent(it.tracking)}`);
+    const last = d.history.find((e) => e.id === d.deletableId);
+    if (!last || last.type !== 'RECEIVED_AT_WAREHOUSE') return toast('لا يمكن التراجع: تغيّرت حالة الطرد بعد الاستلام', 'err');
+    await deleteOp(last, it.tracking, () => { done = done.filter((x) => x.tracking !== it.tracking); save(); paint(); });
+  }
   async function onCode(code) {
-    if (items.some((i) => i.tracking === code)) return { kind: 'dup', message: 'ممسوح مسبقاً في هذه الجلسة' };
+    if (done.some((i) => i.tracking === code)) return { kind: 'dup', message: 'استُلم مسبقاً' };
+    if (review.some((i) => i.tracking === code)) return { kind: 'dup', message: 'في قائمة المراجعة' };
     try {
       const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined });
-      if (!r.ok) return { kind: 'err', message: r.message };
-      if (items.some((i) => i.tracking === r.tracking)) return { kind: 'dup', message: 'ممسوح مسبقاً في هذه الجلسة' };
-      items.unshift({ tracking: r.tracking, distributorName: r.distributorName, previousStatus: r.previousStatus, warnings: r.warnings, requiresConfirm: r.requiresConfirm, confirmed: false, expectedDistributorId: expected ? +expected : null, note: '' });
-      save(); paint();
-      return r.requiresConfirm ? { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')}` } : { kind: 'ok', message: `${r.distributorName} · ${r.previousStatusAr}${r.warnings.length ? '\n⚠️ ' + r.warnings[0] : ''}` };
+      if (!r.ok) return { kind: r.code === 'ALREADY_RECEIVED' ? 'dup' : 'err', message: r.message };
+      const it = { tracking: r.tracking, distributorName: r.distributorName, previousStatus: r.previousStatus, warnings: r.warnings, expectedDistributorId: expected ? +expected : null };
+      if (r.requiresConfirm) { review.unshift(it); save(); paint(); return { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')}` }; }
+      return receive(it, false);
     } catch (e) { return { kind: 'err', message: errMsg(e) }; }
   }
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
-  const commitBtn = h('button', { class: 'btn big good', onClick: async () => {
-    const pendingReview = items.filter((i) => i.requiresConfirm && !i.confirmed).length;
-    if (pendingReview && !(await confirmBox('طرود لم تُراجع', `${pendingReview} طرد يحتاج مراجعة ولن يُستلم ما لم تؤكده. المتابعة باستلام الباقي؟`))) return;
-    if (!(await confirmBox('تأكيد الجلسة', `سيتم تأكيد الاستلام الفعلي في المستودع. لا يمكن التراجع.`))) return;
-    try {
-      const r = await post('/api/admin/receive/commit', { items: items.map((i) => ({ tracking: i.tracking, confirmed: i.confirmed, note: i.note, expectedDistributorId: i.expectedDistributorId })) });
-      const failed = new Set(r.results.filter((x) => x.result !== 'RECEIVED').map((x) => x.tracking));
-      items = items.filter((i) => failed.has(i.tracking)); save(); paint();
-      await modal('نتيجة الجلسة', h('div', null, h('p', null, h('strong', null, `تم استلام ${r.received} طرد`), ` (رقم الدفعة ${r.batchId})`), h('ul', null, Object.entries(r.byDistributor).map(([n, c]) => h('li', null, `${n}: ${c}`))),
-        r.rejected ? h('div', { class: 'notice bad' }, `${r.rejected} طرد لم يُستلم:`, r.results.filter((x) => x.result !== 'RECEIVED').map((x) => h('div', null, mono(x.tracking), ' — ', x.message || x.result))) : null), [{ label: 'حسناً', value: 'ok', cls: 'primary' }]);
-    } catch (e) { toast(errMsg(e), 'err'); }
-  } }, '✔ تأكيد الجلسة واستلام الطرود');
   const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
   root.append(h('h2', null, 'RECEIVER – استلام المرتجعات'), banner,
+    h('div', { class: 'notice' }, 'امسح الطرد عند وصوله: يُستلم في المستودع فوراً، دون حاجة لإعلان من الموزع.'),
     h('label', null, 'الموزع المتوقع (اختياري، لتنبيهك إذا كان الطرد لموزع آخر)'),
     h('select', { class: 'input', onChange: (e) => { expected = e.target.value; } }, h('option', { value: '' }, 'أي موزع'), distributors.map((d) => h('option', { value: d.id }, d.name))),
-    mkCounters(),
+    noteIn, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'RECEIVER', continuous: true, extra: mkCounters(), onCode }); paint(); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; const r = await onCode(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إضافة')),
-    h('div', { class: 'notice' }, 'لا يتغير المخزون إلا بعد الضغط على «تأكيد الجلسة». القائمة محفوظة على هذا الجهاز حتى تؤكدها.'),
-    listBox, commitBtn);
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; const r = await onCode(v); beep(r.kind); toast(`${v}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'استلام')),
+    reviewBox, h('h3', null, 'استُلم الآن'), doneBox);
   paint();
   const release = pushScanHandler(async (raw) => { const r = await onCode(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 3000); });
   return { dispose: release };

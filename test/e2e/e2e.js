@@ -101,18 +101,16 @@ async function adminCookie() { const r = await fetch(BASE + '/api/auth/login', {
     const evs = (await api(ac, 'GET', `/api/admin/parcels/${target}`)).json.events.filter((e) => e.type === 'RETURN_DECLARED');
     check('offline: exactly one event (idempotent) and client time recorded', evs.length === 1 && !!evs[0].clientTime);
 
-    // ---------- D. receiver UI ----------
+    // ---------- D. receiver UI: the admin's scan receives the parcel at once ----------
     await A.page.click('.bottom-nav a[data-href="#/receiver"]'); await A.page.waitForSelector('h2:has-text("RECEIVER")');
-        await A.page.evaluate(() => { document.addEventListener('submit', (e) => console.log('SUBMIT', e.target.className, document.activeElement?.placeholder), true); new MutationObserver(() => console.log('MAIN-MUTATED')).observe(document.querySelector('main'), { childList: true }); });
-    await A.page.fill('input[placeholder="رقم التتبع"]', target); await A.page.click('button:has-text("إضافة")');
+    await A.page.fill('input[placeholder="رقم التتبع"]', target); await A.page.click('form button:has-text("استلام")');
     await A.page.waitForSelector('.list-item:has-text("' + target + '")', { timeout: 6000 }).catch(() => { throw new Error('receiver item missing'); });
     await A.page.screenshot({ path: path.join(SHOTS, '07-receiver.png') });
-    check('receiver: inventory unchanged before session confirmation', (await api(ac, 'GET', `/api/admin/parcels/${target}`)).json.status === 'RETURN_PENDING');
-    await A.page.click('button:has-text("تأكيد الجلسة واستلام الطرود")'); await A.page.click('.sheet button:has-text("تأكيد")');
-    await A.page.waitForSelector('text=تم استلام 1 طرد');
-    await A.page.click('.sheet button:has-text("حسناً")');
     const rec = (await api(ac, 'GET', `/api/admin/parcels/${target}`)).json;
-    check('receiver: parcel now RETURNED_TO_WAREHOUSE with receipt by admin', rec.status === 'RETURNED_TO_WAREHOUSE' && rec.receipts[0]?.receivedBy === 'المدير');
+    check('receiver: one scan = received in the warehouse (no extra confirmation)', rec.status === 'RETURNED_TO_WAREHOUSE' && rec.receipts[0]?.receivedBy === 'المدير');
+    const undeclared = '000000000007'; // Hisham's, still ASSIGNED (never declared)
+    await A.page.fill('input[placeholder="رقم التتبع"]', undeclared); await A.page.click('form button:has-text("استلام")'); await sleep(1200);
+    check('receiver: parcel the distributor never declared is received directly, without review', (await api(ac, 'GET', `/api/admin/parcels/${undeclared}`)).json.status === 'RETURNED_TO_WAREHOUSE' && (await A.page.locator('.list-item.review').count()) === 0);
 
     // ---------- E. reports ----------
     await A.page.click('.bottom-nav a[data-href="#/reports"]'); await A.page.click('.chip:has-text("تقرير حسب التاريخ")'); await A.page.waitForSelector('h2:has-text("DAILY CLOSING")'); await A.page.waitForSelector('.tbl.report');

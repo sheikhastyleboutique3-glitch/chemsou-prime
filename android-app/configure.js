@@ -24,6 +24,14 @@ if (process.argv.includes('--patch-manifest')) {
   fs.writeFileSync(file, xml);
   console.log('AndroidManifest patched:', file);
 
+  // White status-bar icon for notifications (Android tints it); the launcher icon / splash come from @capacitor/assets.
+  const res = path.join(__dirname, 'android', 'app', 'src', 'main', 'res');
+  for (const d of fs.readdirSync(path.join(__dirname, 'assets', 'notification'))) {
+    fs.mkdirSync(path.join(res, d), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'assets', 'notification', d, 'ic_stat_cp.png'), path.join(res, d, 'ic_stat_cp.png'));
+  }
+  console.log('notification icon copied');
+
   // Stable signing key + increasing versionCode, so a new APK installs over the old one (Android rejects a different key).
   const gradle = path.join(__dirname, 'android', 'app', 'build.gradle');
   let g = fs.readFileSync(gradle, 'utf8');
@@ -58,6 +66,7 @@ const config = {
   appId: 'com.chemsouprime.app',
   appName: 'Chemsou Prime',
   webDir: 'www',
+  plugins: { LocalNotifications: { smallIcon: 'ic_stat_cp', iconColor: '#0f766e' } },
   server: { url: server, cleartext: false, allowNavigation: [url.host], errorPath: 'error.html' },
   // The web app reads this to know which APK build is installed and to offer newer ones.
   // adjustMarginsForEdgeToEdge 'auto': on Android 15+ (edge-to-edge enforced) keep the page out from under the

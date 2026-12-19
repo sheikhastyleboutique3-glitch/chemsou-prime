@@ -1,3 +1,5 @@
+import { icon, EMOJI_ICON } from './icons.js';
+
 // Small DOM helpers. All dynamic text goes through textContent (no innerHTML => no XSS from tracking numbers or notes).
 export const state = { user: null, timezone: 'Africa/Algiers', online: navigator.onLine, theme: localStorage.getItem('cp_theme') || 'auto' };
 
@@ -13,12 +15,30 @@ export function h(tag, attrs, ...kids) {
   }
   for (const k of kids.flat(Infinity)) {
     if (k == null || k === false) continue;
-    el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+    if (k instanceof Node) el.append(k); else appendText(el, String(k));
   }
   return el;
 }
+// Text with emoji markers: each known emoji becomes the matching line icon (one consistent, professional icon set).
+const EMOJI_RE = new RegExp(`(${Object.keys(EMOJI_ICON).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\ufe0f?\\s?`, 'gu');
+function appendText(el, text) {
+  let last = 0;
+  for (const m of text.matchAll(EMOJI_RE)) {
+    if (m.index > last) el.append(document.createTextNode(text.slice(last, m.index)));
+    el.append(icon(EMOJI_ICON[m[1]]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) el.append(document.createTextNode(text.slice(last)));
+}
+/** Plain text without emoji markers (system notifications, document titles). */
+export const stripEmoji = (s) => String(s ?? '').replace(EMOJI_RE, '').replace(/\s{2,}/g, ' ').trim();
 export const $ = (sel, root = document) => root.querySelector(sel);
-export const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
+// Empties an element. The returned element's append() skips null / false (native append would print "null").
+export const clear = (el) => {
+  while (el.firstChild) el.removeChild(el.firstChild);
+  if (!el.__safeAppend) { const nat = el.append.bind(el); el.append = (...kids) => nat(...kids.flat(Infinity).filter((k) => k != null && k !== false)); el.__safeAppend = true; }
+  return el;
+};
 
 export const STATUS = {
   IN_WAREHOUSE: ['موجود في المستودع', 'st-wh'], ASSIGNED: ['مسند (قيد التوصيل)', 'st-assigned'], DELIVERED: ['تم التوصيل', 'st-delivered'],

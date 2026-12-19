@@ -7,6 +7,16 @@ html[data-theme="dark"] {
   --good: #4ade80; --warn: #fbbf24; --bad: #f87171; --chip: #22303b; --shadow: none;
 }
 [hidden] { display: none !important; }
+.ico { width: 1.15em; height: 1.15em; flex: none; vertical-align: -0.22em; margin-inline-end: .35em; stroke-width: 2; }
+.ico:last-child { margin-inline-end: 0; }
+.ni .ico, .qi .ico { width: 24px; height: 24px; margin: 0; }
+.qi { display: inline-flex; width: 44px; height: 44px; border-radius: 12px; align-items: center; justify-content: center; background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); }
+.icon-btn .ico { width: 20px; height: 20px; margin: 0; }
+.btn .ico { width: 1.2em; height: 1.2em; }
+.btn.big .ico { width: 24px; height: 24px; }
+.scan-cta .ico { width: 34px; height: 34px; }
+.btn { flex-direction: row; flex-wrap: wrap; } .btn.big, .scan-cta { flex-direction: column; }
+.badge .ico { width: 1em; height: 1em; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif; font-size: 16px; }
 body.no-scroll { overflow: hidden; }
@@ -25,7 +35,7 @@ h2 { font-size: 1.3rem; } h3 { font-size: 1.05rem; color: var(--muted); }
 @media (max-width: 420px) { .brand:has(.back-btn:not([hidden])) strong { display: none; } }
 .top .who { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .brand img { width: 28px; height: 28px; }
 .who { font-size: .85rem; }
-.icon-btn { background: var(--chip); border: 0; border-radius: 10px; width: 40px; height: 40px; font-size: 1.1rem; color: var(--text); }
+.icon-btn { background: var(--chip); border: 0; border-radius: 10px; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
 .main { max-width: 980px; margin: 0 auto; padding: 12px 14px 96px; }
 .offline-banner { background: var(--warn); color: #fff; text-align: center; padding: 8px; font-weight: 600; position: sticky; top: 57px; z-index: 19; }
 .bottom-nav { position: fixed; inset-inline: 0; bottom: 0; z-index: 20; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); overflow-x: auto; }
