@@ -511,3 +511,39 @@ test('delete a distributor: refused while holding parcels, name and username reu
   assert.ok((await core.login('hisham2', 'hisham-pass-1234', 'y')).token);
   await assert.rejects(() => core.updateDistributor(admin, dist.ayoub.id, { username: 'hisham2' }), (e) => e.code === 'DUPLICATE');
 });
+
+test('session counters open their parcel lists (same numbers as the counters)', async () => {
+  const { core, admin, dist, slices } = await setup();
+  const s1 = (await core.dashboard()).session;
+  assert.equal((await core.sessionParcels(s1.id, 'ASSIGNED')).total, s1.assigned);
+  assert.equal((await core.sessionParcels(s1.id, 'REGISTERED')).total, 200);
+  await core.closeSession(admin); const s2 = await core.openSession(admin);
+  for (const t of slices.hisham.slice(0, 3)) await core.distributorAction(dist.hisham.user, t, 'DELIVERED', 'تم');
+  await core.distributorAction(dist.hisham.user, slices.hisham[3], 'RETURNED');
+  await core.receiveCommit(admin, [{ tracking: slices.hisham[3] }]);
+  const c = (await core.dashboard()).session;
+  const del = await core.sessionParcels(s2.id, 'DELIVERED');
+  assert.deepEqual([del.total, c.delivered], [3, 3]);
+  assert.deepEqual([del.parcels[0].distributor, del.parcels[0].by, del.parcels[0].note], ['هشام', 'هشام', 'تم']);
+  assert.equal((await core.sessionParcels(s2.id, 'RECEIVED_AT_WAREHOUSE')).total, c.received);
+  assert.equal((await core.sessionParcels(s2.id, 'CARRIED')).total, 160, 'carried over = in custody when the session opened');
+  assert.equal((await core.sessionParcels(s2.id, 'CARRIED_NOW')).total, c.carriedOver, 'home line = carried in and still held');
+  // deleted operations disappear from the list too
+  await core.voidEvent(admin, (await core.parcelDetail(slices.hisham[0])).deletableId, 'خطأ', 'Admin-Pass-123');
+  assert.equal((await core.sessionParcels(s2.id, 'DELIVERED')).total, 2);
+  await assert.rejects(() => core.sessionParcels(s2.id, 'DROP TABLE'), (e) => e.code === 'BAD_INPUT');
+});
+
+test('distributor home numbers open exactly the parcels they count', async () => {
+  const { core, dist, slices } = await setup();
+  const h = dist.hisham.user;
+  for (const t of slices.hisham.slice(0, 4)) await core.distributorAction(h, t, 'DELIVERED');
+  await core.distributorAction(h, slices.hisham[4], 'CANCELLED');
+  await core.distributorAction(h, slices.hisham[5], 'RETURNED');
+  const s = await core.distributorSummary(h);
+  for (const k of ['assigned', 'delivered', 'cancelled', 'returnPending', 'outstanding']) assert.equal((await core.distributorSummaryParcels(h, k)).total, s[k], k);
+  assert.ok((await core.distributorSummaryParcels(h, 'delivered')).parcels.every((p) => p.status === 'DELIVERED'));
+  assert.ok(!(await core.distributorSummaryParcels(h, 'assigned')).parcels.some((p) => slices.shamsou.includes(p.tracking)), 'only his own');
+  await assert.rejects(() => core.distributorSummaryParcels(h, 'x'), (e) => e.code === 'BAD_INPUT');
+  await assert.rejects(() => core.distributorSummaryParcels({ role: 'ADMIN', id: 1 }, 'assigned'), (e) => e.status === 403);
+});

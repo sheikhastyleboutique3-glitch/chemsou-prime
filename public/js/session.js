@@ -4,6 +4,19 @@ import { get, post, NetError } from './api.js';
 // Daily work session (Z report). The admin opens one session per working day; warehouse intake, assignment and
 // RECEIVER require it. Closing produces a permanent, numbered Z report.
 
+const TYPE_AR = { REGISTERED: 'أُدخل للمستودع', ASSIGNED: 'أُسند للموزعين', UNASSIGNED: 'تراجع عن إسناد', DELIVERED: 'تم التوصيل', CANCELLED: 'تم الإلغاء', RETURN_DECLARED: 'مرتجع معلن',
+  RECEIVED_AT_WAREHOUSE: 'مستلم بالمستودع', MARKED_UNACCOUNTED: 'تحديد غير محسوم', UNACCOUNTED_RESOLVED: 'معالجة غير محسوم', CARRIED: 'مرحّل من جلسات سابقة (عند الموزعين وقت الفتح)', CARRIED_NOW: 'مرحّل وما زال عند الموزعين' };
+export const MOVE_TYPE = { registered: 'REGISTERED', assigned: 'ASSIGNED', unassigned: 'UNASSIGNED', delivered: 'DELIVERED', cancelled: 'CANCELLED', returnsDeclared: 'RETURN_DECLARED', received: 'RECEIVED_AT_WAREHOUSE', markedUnaccounted: 'MARKED_UNACCOUNTED', resolved: 'UNACCOUNTED_RESOLVED' };
+/** The parcels behind one counter of a session (opened from the home screen or the Z report). */
+export async function sessionListView(root, id, type) {
+  const r = await get(`/api/admin/sessions/${id}/parcels?type=${encodeURIComponent(type)}`);
+  root.append(h('div', { class: 'row between' }, h('h2', null, TYPE_AR[type] || type), h('span', { class: 'badge' }, r.total)),
+    h('div', { class: 'muted' }, `الجلسة ${zNo(r.session.number)}${r.session.open ? ' (مفتوحة)' : ''}`),
+    r.parcels.length ? h('div', { class: 'list' }, r.parcels.map((p) => h('a', { class: 'list-item col', href: `#/search/${encodeURIComponent(p.tracking)}` },
+      h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), h('span', { class: 'badge' }, STATUS[p.status]?.[0] || p.status)),
+      h('div', { class: 'muted small' }, [p.distributor, p.at ? fmt(p.at) : null, p.by && p.by !== p.distributor ? `بواسطة ${p.by}` : null].filter(Boolean).join(' · ')),
+      p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+}
 const zNo = (n) => `Z-${String(n).padStart(4, '0')}`;
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم' : e.message);
 
@@ -56,7 +69,9 @@ export async function zReportView(root, id) {
       s.modified ? h('div', { class: 'notice warn' }, h('strong', null, 'مُعدَّل: '), 'حُذفت أو عُدّلت عمليات من هذه الجلسة بعد إغلاقها. الأرقام أدناه محدّثة. عند الإغلاق كان: ',
         `توصيل ${s.original.movements.delivered}، إسناد ${s.original.movements.assigned}، إدخال ${s.original.movements.registered}، استلام ${s.original.movements.received}، المستودع ${s.original.closing.warehouse}، مع الموزعين ${s.original.closing.withDistributors}.`) : null,
       s.hidden ? h('div', { class: 'notice' }, `هذه الجلسة مخفية — السبب: ${s.hiddenReason}`) : null),
-    h('h3', null, 'حركات الجلسة'), tbl(['الحركة', 'العدد'], M.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.movements[k]))), 'report'),
+    h('h3', null, 'حركات الجلسة'), h('p', { class: 'muted small noprint' }, 'اضغط على أي سطر لعرض طروده.'),
+    tbl(['الحركة', 'العدد'], [...M.map(([k, l]) => h('tr', { class: 'click', onClick: () => { location.hash = `#/z/${id}/${MOVE_TYPE[k]}`; } }, h('td', null, l), h('td', null, z.movements[k]))),
+      h('tr', { class: 'click', onClick: () => { location.hash = `#/z/${id}/CARRIED`; } }, h('td', null, 'مرحّل من جلسات سابقة'), h('td', null, z.carriedOver))], 'report'),
     h('h3', null, 'المخزون'), tbl(['', 'الافتتاح', 'الإغلاق'], I.map(([k, l]) => h('tr', null, h('td', null, l), h('td', null, z.opening[k]), h('td', null, z.closing[k]))), 'report'),
     h('h3', null, 'حسب الموزع'),
     z.perDistributor.length ? tbl(['الموزع', 'عهدة الافتتاح', 'أُسند', 'تم التوصيل', 'ملغى', 'مرتجع معلن', 'مستلم', 'عهدة الإغلاق', 'غير محسوم'],

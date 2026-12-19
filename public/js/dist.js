@@ -5,7 +5,7 @@ import { pushScanHandler, toLatinTracking } from './hid.js';
 import { bulk, bulkSection, addToSelection } from './bulk.js';
 import { notificationPrompt } from './notify.js';
 
-const stat = (label, value, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
+const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const pendingKey = (tn) => queued().some((q) => q.tracking === tn);
 
 // Look a parcel up for the scanner. Online: server (authoritative). Offline: only the cached list of my own parcels.
@@ -74,8 +74,8 @@ export async function homeView(root) {
       const [s, list] = await Promise.all([get('/api/my/summary'), get('/api/my/parcels?status=OUTSTANDING')]);
       cacheParcels(list.parcels);
       nodes.push(
-        h('div', { class: 'stats' }, stat('إجمالي الطرود المسندة', s.assigned), stat('تم التوصيل', s.delivered, 'good'), stat('تم الإلغاء', s.cancelled, 'warn'),
-          stat('مرتجع بانتظار المستودع', s.returnPending, 'bad'), stat('المتبقية في عهدتي', s.outstanding, 'hl')),
+        h('div', { class: 'stats' }, stat('إجمالي الطرود المسندة', s.assigned, '', '#/mine/assigned'), stat('تم التوصيل', s.delivered, 'good', '#/mine/delivered'), stat('تم الإلغاء', s.cancelled, 'warn', '#/mine/cancelled'),
+          stat('مرتجع بانتظار المستودع', s.returnPending, 'bad', '#/mine/returnPending'), stat('المتبقية في عهدتي', s.outstanding, 'hl', '#/mine/outstanding')),
         s.unaccounted ? h('div', { class: 'notice bad' }, `يوجد ${s.unaccounted} طرد غير محسوم. يرجى مراجعة المدير.`) : null,
         h('button', { class: 'btn big primary scan-cta', onClick: scanFlow }, '📷 سكان الطرد', h('small', null, 'SCAN BARCODE')),
         searchBox(),
@@ -153,6 +153,16 @@ export function timeline(events) {
     h('div', null, h('strong', null, EVENT_AR[e.type] || e.type), ' ', e.to ? statusBadge(e.to) : null),
     h('div', { class: 'muted' }, fmt(e.at, true), ' · ', e.by),
     e.note ? h('div', { class: 'note', dir: 'auto' }, '📝 ', e.note) : null)));
+}
+
+const KIND_AR = { assigned: 'إجمالي الطرود المسندة', delivered: 'تم التوصيل', cancelled: 'تم الإلغاء', returnPending: 'مرتجع بانتظار المستودع', outstanding: 'المتبقية في عهدتي', returned: 'مرتجع مستلم', notUpdated: 'لم يُحدَّث' };
+/** The parcels behind one number of the distributor's home screen. */
+export async function mineView(root, kind) {
+  const r = await get(`/api/my/summary/${encodeURIComponent(kind)}`);
+  root.append(h('div', { class: 'row between' }, h('h2', null, KIND_AR[kind] || kind), h('span', { class: 'badge' }, r.total)),
+    r.parcels.length ? h('div', { class: 'list' }, r.parcels.map((p) => h('a', { class: 'list-item col', href: `#/p/${encodeURIComponent(p.tracking)}` },
+      h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), statusBadge(p.status)),
+      p.at ? h('div', { class: 'muted small' }, fmt(p.at)) : null, p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
 }
 
 export async function historyView(root) {

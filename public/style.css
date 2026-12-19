@@ -47,6 +47,9 @@ h2 { font-size: 1.3rem; } h3 { font-size: 1.05rem; color: var(--muted); }
 @media (min-width: 640px) { .stats { grid-template-columns: repeat(4, 1fr); } }
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; text-align: center; box-shadow: var(--shadow); display: block; }
 .stat .num { font-size: 2rem; font-weight: 800; line-height: 1.1; } .stat .lbl { color: var(--muted); font-size: .85rem; margin-top: 4px; }
+a.stat { cursor: pointer; transition: border-color .15s, transform .05s; } a.stat:active { transform: scale(.98); } a.stat:hover { border-color: var(--primary); }
+a.stat .lbl::after { content: ' ‹'; opacity: .55; }
+.link-line { display: block; color: var(--primary); font-weight: 600; margin-top: 4px; }
 .stat.good .num { color: var(--good); } .stat.warn .num { color: var(--warn); } .stat.bad .num { color: var(--bad); } .stat.hl .num { color: var(--primary); }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; } .grid4 .num { font-size: 1.5rem; }
 .counters { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin: 8px 0; }

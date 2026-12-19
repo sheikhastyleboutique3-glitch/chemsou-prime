@@ -7,7 +7,7 @@ import { resetScanHandlers } from './hid.js';
 import { startUpdateChecks, checkForUpdate, versionCard } from './update.js';
 import { stockinView } from './stockin.js';
 import { handleRealtimeForNotifications, notificationsCard } from './notify.js';
-import { zReportView } from './session.js';
+import { zReportView, sessionListView } from './session.js';
 
 const app = $('#app');
 let view = null; // current view handle {refresh, dispose}
@@ -60,7 +60,9 @@ let main, banner, backBtn;
 // Where "back" goes when there is no previous page inside the app (e.g. the app was opened on a deep link).
 function parentOf(hash) {
   const [a] = hash.split('/');
-  return { p: '#/', distributor: '#/distributors', z: '#/reports', search: hash.includes('/') ? '#/search' : '#/', list: '#/' }[a] || '#/';
+  const [, id, sub] = hash.split('/');
+  if (a === 'z' && sub) return `#/z/${id}`;
+  return { p: '#/', distributor: '#/distributors', z: '#/reports', search: hash.includes('/') ? '#/search' : '#/', list: '#/', mine: '#/' }[a] || '#/';
 }
 const visited = [location.hash || '#/']; // pages visited inside the app since it was opened
 function goBack() { if (visited.length > 1) history.back(); else location.hash = parentOf(location.hash.replace(/^#\/?/, '')); }
@@ -84,8 +86,8 @@ onConnectivity(paintBanner); onQueueChange(paintBanner);
 // ---------------- router ----------------
 const ROUTES = {
   ADMIN: [[/^$/, A.homeView], [/^distributors$/, A.distributorsView], [/^distributor\/(\d+)$/, A.distributorView], [/^assign$/, A.assignView], [/^receiver$/, A.receiverView],
-    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView]],
-  DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView]],
+    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView], [/^z\/(\d+)\/([A-Z_]+)$/, sessionListView]],
+  DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView], [/^mine\/(\w+)$/, D.mineView]],
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
