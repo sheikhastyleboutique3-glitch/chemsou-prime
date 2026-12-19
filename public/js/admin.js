@@ -2,7 +2,7 @@ import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, mo
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
-import { sessionBanner, sessionsListView } from './session.js';
+import { sessionBanner, sessionsListView, MOVE_TYPE } from './session.js';
 import { adminHistory, opButtons, deleteOp } from './ops.js';
 import { versionCard } from './update.js';
 import { notificationsCard, notificationPrompt } from './notify.js';
@@ -19,11 +19,12 @@ export async function homeView(root) {
     const [d, banner, nprompt] = await Promise.all([get('/api/admin/dashboard'), sessionBanner({ onChange: load }), notificationPrompt()]);
     const s = d.session;
     const sessionCard = s ? h('div', { class: 'card' }, h('strong', null, `منذ فتح الجلسة Z-${String(s.number).padStart(4, '0')}`),
-      h('div', { class: 'stats' }, stat('أُدخل للمستودع', s.registered), stat('أُسند', s.assigned), stat('تم التوصيل', s.delivered, 'good'), stat('تم الإلغاء', s.cancelled, 'warn'), stat('مرتجع معلن', s.returnsDeclared, 'bad'), stat('مستلم بالمستودع', s.received, 'good')),
-      h('div', { class: 'muted' }, `مرحّل من جلسات سابقة (ما زال عند الموزعين): ${s.carriedOver}`)) : null;
+      h('div', { class: 'stats' }, [['أُدخل للمستودع', s.registered, '', 'registered'], ['أُسند', s.assigned, '', 'assigned'], ['تم التوصيل', s.delivered, 'good', 'delivered'], ['تم الإلغاء', s.cancelled, 'warn', 'cancelled'],
+        ['مرتجع معلن', s.returnsDeclared, 'bad', 'returnsDeclared'], ['مستلم بالمستودع', s.received, 'good', 'received']].map(([l, v, c, k]) => stat(l, v, c, `#/z/${s.id}/${MOVE_TYPE[k]}`))),
+      h('a', { class: 'link-line', href: `#/z/${s.id}/CARRIED_NOW` }, `مرحّل من جلسات سابقة (ما زال عند الموزعين): ${s.carriedOver}`, ' ←')) : null;
     clear(holder).append(nprompt, banner, sessionCard, h('h3', null, 'المخزون الكلي الحالي'),
       h('div', { class: 'stats' },
-        stat('إجمالي الطرود', d.total, 'hl'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
+        stat('إجمالي الطرود', d.total, 'hl', '#/list/ALL'), stat('طرود المستودع', d.inWarehouse, '', '#/list/IN_WAREHOUSE'), stat('الطرود مع الموزعين', d.assigned, '', '#/list/ASSIGNED'),
         stat('تم التوصيل', d.delivered, 'good', '#/list/DELIVERED'), stat('تم الإلغاء', d.cancelled, 'warn', '#/list/CANCELLED'),
         stat('مرتجعات بانتظار الاستلام', d.returnPending, 'bad', '#/list/RETURN_PENDING'), stat('المرتجعات المستلمة', d.returned, 'good', '#/list/RETURNED_TO_WAREHOUSE'),
         stat('طرود غير محسومة', d.unaccounted, d.unaccounted ? 'bad' : '', '#/list/UNACCOUNTED')),
@@ -38,9 +39,11 @@ export async function homeView(root) {
 }
 
 export async function listView(root, status) {
-  const { parcels } = await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=1000`);
-  root.append(h('div', { class: 'row between' }, h('h2', null, STATUS[status]?.[0] || status), h('span', { class: 'badge' }, parcels.length)),
-    parcels.length ? table(['Tracking', 'المسؤول', 'آخر تحديث'], parcels.map((p) => h('tr', { class: 'click', onClick: () => { location.hash = `#/search/${encodeURIComponent(p.tracking)}`; } }, h('td', null, mono(p.tracking)), h('td', null, p.distributor || '—'), h('td', null, fmt(p.updatedAt))))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+  const all = status === 'ALL';
+  const r = all ? await get('/api/admin/query?limit=5000') : await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=2000`);
+  const parcels = r.parcels;
+  root.append(h('div', { class: 'row between' }, h('h2', null, all ? 'كل الطرود' : STATUS[status]?.[0] || status), h('span', { class: 'badge' }, all ? r.total : parcels.length)),
+    parcels.length ? table(all ? ['Tracking', 'الحالة', 'المسؤول'] : ['Tracking', 'المسؤول', 'آخر تحديث'], parcels.map((p) => h('tr', { class: 'click', onClick: () => { location.hash = `#/search/${encodeURIComponent(p.tracking)}`; } }, h('td', null, mono(p.tracking)), all ? h('td', null, statusBadge(p.status)) : h('td', null, p.distributor || '—'), all ? h('td', null, p.distributor || 'المستودع') : h('td', null, fmt(p.updatedAt))))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
 }
 
 // ============ DISTRIBUTORS ============

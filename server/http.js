@@ -90,6 +90,7 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   const my = asyncSafe(express.Router());
   my.use(needRole('DISTRIBUTOR'));
   my.get('/summary', async (req, res) => res.json(await core.distributorSummary(req.user)));
+  my.get('/summary/:kind', async (req, res) => res.json(await core.distributorSummaryParcels(req.user, req.params.kind)));
   my.get('/parcels', async (req, res) => res.json({ parcels: await core.distributorParcels(req.user, { status: req.query.status, q: req.query.q }) }));
   my.get('/parcels/:tn', async (req, res) => res.json(await core.distributorLookup(req.user, req.params.tn, req.ip)));
   my.post('/parcels/:tn/action', async (req, res) => {
@@ -143,6 +144,7 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   ad.post('/sessions/:id/unhide', async (req, res) => res.json(await core.hideSession(req.user, +req.params.id, false, null, req.body?.password, req.ip)));
   ad.post('/sessions/:id/delete', async (req, res) => res.json(await core.deleteSession(req.user, +req.params.id, req.body?.password, req.ip)));
   ad.get('/sessions/:id', async (req, res) => res.json(await core.getSession(+req.params.id)));
+  ad.get('/sessions/:id/parcels', async (req, res) => res.json(await core.sessionParcels(+req.params.id, String(req.query.type || ''))));
   ad.get('/sessions/:id/csv', async (req, res) => {
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="z-report-${+req.params.id}.csv"` });
     res.send(await core.sessionCsv(+req.params.id));

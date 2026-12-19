@@ -387,6 +387,33 @@ async function createCore(opts = {}) {
     const modified = !!original && keyNumbers(original) !== keyNumbers(z); // an operation in this session was deleted / corrected after closing
     return { ...sessionRow(r), hidden: !!r.hidden_at, hiddenReason: r.hidden_reason, z, provisional: !r.closed_at, modified, original: modified ? { movements: original.movements, closing: original.closing } : null };
   };
+  // Parcels behind one counter of a session: live operations of a type inside its window, or the parcels carried over.
+  const SESSION_TYPES = { REGISTERED: 1, ASSIGNED: 1, UNASSIGNED: 1, DELIVERED: 1, CANCELLED: 1, RETURN_DECLARED: 1, RECEIVED_AT_WAREHOUSE: 1, MARKED_UNACCOUNTED: 1, UNACCOUNTED_RESOLVED: 1, CARRIED: 1, CARRIED_NOW: 1 };
+  core.sessionParcels = async (id, type) => {
+    if (!SESSION_TYPES[type]) throw new AppError('BAD_INPUT', 'نوع غير صالح');
+    const ses = await db.one('SELECT * FROM work_sessions WHERE id=$1', [id]);
+    if (!ses) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
+    const end = ses.closed_at || nowIso();
+    let rows;
+    if (type === 'CARRIED_NOW') {
+      // carried in from earlier sessions AND still with the distributor now (the home-screen line)
+      rows = await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, a.assigned_at "at", NULL::text note, NULL::text "by"
+        FROM parcels p JOIN assignments a ON a.id=p.current_assignment_id LEFT JOIN distributors d ON d.id=p.current_distributor_id
+        WHERE NOT p.removed AND p.current_status IN ('ASSIGNED','CANCELLED','RETURN_PENDING') AND a.assigned_at < $1 ORDER BY d.name, p.tracking_number`, [ses.opened_at]);
+    } else if (type === 'CARRIED') {
+      // in a distributor's custody when the session opened (state rebuilt from the log)
+      rows = (await stateAsOf(db, ses.opened_at, false)).filter((r) => CUSTODY_ST.includes(r.st));
+      const ids = rows.map((r) => r.parcel_id);
+      rows = ids.length ? await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, NULL::text "at", NULL::text note, NULL::text "by"
+        FROM parcels p LEFT JOIN distributors d ON d.id = (SELECT x.distributor_id FROM parcel_events x WHERE x.parcel_id=p.id AND x.timestamp < $2 AND ${LIVE('x')} ORDER BY x.id DESC LIMIT 1)
+        WHERE p.id = ANY($1::int[]) ORDER BY d.name, p.tracking_number`, [ids, ses.opened_at]) : [];
+    } else {
+      rows = await db.query(`SELECT p.tracking_number tracking, p.current_status status, d.name distributor, e.timestamp "at", e.note, u.display_name "by"
+        FROM parcel_events e JOIN parcels p ON p.id=e.parcel_id LEFT JOIN distributors d ON d.id=e.distributor_id JOIN users u ON u.id=e.performed_by
+        WHERE e.event_type=$1 AND e.timestamp >= $2 AND e.timestamp <= $3 AND ${LIVE()} ORDER BY e.id DESC LIMIT 5000`, [type, ses.opened_at, end]);
+    }
+    return { session: { id: ses.id, number: ses.number, open: !ses.closed_at }, type, total: rows.length, parcels: rows.map((r) => ({ ...r, statusAr: STATUS_AR[r.status] })) };
+  };
   core.listSessions = async ({ includeHidden = false } = {}) => (await db.query(`${SESSION_SELECT} ${includeHidden ? '' : 'WHERE s.hidden_at IS NULL'} ORDER BY s.number DESC LIMIT 400`))
     .map((r) => ({ ...sessionRow(r), hidden: !!r.hidden_at, hiddenReason: r.hidden_reason, reconciled: r.z_report ? JSON.parse(r.z_report).reconciled : null }));
   core.hideSession = async (admin, id, hidden, reason, password, ip) => {
@@ -591,6 +618,16 @@ async function createCore(opts = {}) {
     const s = await scope(day.start, '9999-12-31T00:00:00.000Z', user.distributorId);
     const c = countScope(s);
     return { date: today, assigned: c.scope, delivered: c.delivered, cancelled: c.cancelled, returnPending: c.returnPending, returned: c.returned, notUpdated: c.notUpdated, unaccounted: c.unaccounted, outstanding: c.outstanding };
+  };
+  // The parcels behind each number of the distributor's home screen (same scope as distributorSummary).
+  const SUMMARY_KIND = { assigned: () => true, delivered: (st) => st === 'DELIVERED', cancelled: (st) => st === 'CANCELLED', returnPending: (st) => st === 'RETURN_PENDING',
+    returned: (st) => st === 'RETURNED_TO_WAREHOUSE', notUpdated: (st) => st === 'ASSIGNED', unaccounted: (st) => st === 'UNACCOUNTED', outstanding: (st) => ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING'].includes(st) };
+  core.distributorSummaryParcels = async (user, kind) => {
+    assertDistributor(user);
+    const f = SUMMARY_KIND[kind]; if (!f) throw new AppError('BAD_INPUT', 'نوع غير صالح');
+    const tz = core.getTimezone(); const day = tzu.localDayRange(tz, tzu.localDate(tz, core.now().getTime()));
+    const rows = (await scope(day.start, '9999-12-31T00:00:00.000Z', user.distributorId)).filter((r) => f(r.st));
+    return { kind, total: rows.length, parcels: rows.map((r) => ({ tracking: r.tracking, status: r.st, statusAr: STATUS_AR[r.st], at: r.stAt, note: r.note })) };
   };
   const OPEN = "('ASSIGNED','CANCELLED','RETURN_PENDING','UNACCOUNTED')";
   core.distributorParcels = async (user, { status, q } = {}) => {

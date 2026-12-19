@@ -110,7 +110,8 @@ CHROME_PATH=… node test/e2e/e2e-hw.js          # 33 checks: Bluetooth scanners
 CHROME_PATH=… node test/e2e/e2e-flow.js        # 22 checks: sessions/Z report, intake-first, direct mode, filters, phone width
 CHROME_PATH=… node test/e2e/e2e-edit.js        # 22 checks: delete/restore/edit operations, distributors, sessions
 CHROME_PATH=… node test/e2e/e2e-nav.js         # 12 checks: back button, back key closes dialogs/camera
-CHROME_PATH=… node test/e2e/e2e-notify.js      # 15 checks: workflow notifications per role, grouping, settings, native channel
+CHROME_PATH=… node test/e2e/e2e-counters.js    # 9 checks: every home / Z-report number opens a list of exactly the parcels it counts
+CHROME_PATH=… node test/e2e/e2e-notify.js      # 18 checks: workflow notifications per role, grouping, settings, native channel
 ```
 
 The browser test starts the real server with the 200-parcel demo data. It feeds **real Code 128 barcode video** to Chromium's camera through `--use-file-for-fake-video-capture`, so the full camera → decoder → API pipeline runs. It checks: continuous admin scanning with no duplicate assignments, distributor scan of an own parcel vs another distributor's parcel, the three action buttons, delivery, the offline queue and sync, RECEIVER, the reconciled daily report, RTL, and access control. Demo data only: `DATA_DIR=/tmp/demo npm run seed:demo` (local PGlite; refuses to overwrite an existing DB).
