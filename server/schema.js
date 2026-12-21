@@ -174,6 +174,21 @@ END $$;
 CREATE OR REPLACE TRIGGER trg_session_guard BEFORE UPDATE OR DELETE ON work_sessions FOR EACH ROW EXECUTE FUNCTION cp_session_guard();
 CREATE OR REPLACE TRIGGER trg_session_no_truncate BEFORE TRUNCATE ON work_sessions FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable_stmt();
 
+-- Quick login (fingerprint / screen lock): one secret token per user per phone. Only its hash is stored. The token is
+-- worthless without the phone: on the phone it sits in the Android Keystore and is released only after the user passes
+-- the fingerprint / screen-lock prompt. Revoked on password change, reset, deactivation or deletion.
+CREATE TABLE IF NOT EXISTS device_tokens (
+  id SERIAL PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  device_id TEXT NOT NULL,
+  label TEXT,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  expires_at TEXT NOT NULL,
+  UNIQUE (user_id, device_id)
+);
+
 -- Deleted (voided) operations. The event itself is never removed: a void row hides it from state, lists and reports,
 -- with who / when / why. Restoring removes the void row (both actions are also in audit_log).
 CREATE TABLE IF NOT EXISTS event_voids (

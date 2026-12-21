@@ -125,11 +125,62 @@ async function createCore(opts = {}) {
       throw new AppError('BAD_LOGIN', 'اسم المستخدم أو كلمة المرور غير صحيحة', 401);
     }
     failures.delete(key);
+    const token = await startSession(user);
+    auditSafe(user.id, 'LOGIN', {}, ip);
+    return { token, user: publicUser(user) };
+  };
+  async function startSession(user) {
     const token = crypto.randomBytes(32).toString('base64url');
     await db.query('INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES ($1,$2,$3,$4)',
       [sha256(token), user.id, nowIso(), new Date(core.now().getTime() + SESSION_MS).toISOString()]);
-    auditSafe(user.id, 'LOGIN', {}, ip);
-    return { token, user: publicUser(user) };
+    return token;
+  }
+
+  // ---- quick login with a device token (fingerprint / screen lock on the phone) ----
+  const DEVICE_MS = 90 * 24 * 3600 * 1000; // sliding: renewed on every use
+  const okDeviceId = (d) => typeof d === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(d);
+  core.enrollDevice = async (user, password, deviceId, label, ip) => {
+    if (!okDeviceId(deviceId)) throw new AppError('BAD_INPUT', 'معرّف الجهاز غير صالح');
+    const row = await db.one('SELECT * FROM users WHERE id=$1 AND active', [user.id]);
+    if (!row || !(await verifyPassword(String(password ?? ''), row.password_hash))) { auditSafe(user.id, 'DEVICE_ENROLL_REJECTED', {}, ip); throw new AppError('BAD_PASSWORD', 'كلمة المرور غير صحيحة', 403); }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const at = nowIso();
+    await db.query(`INSERT INTO device_tokens(token_hash,user_id,device_id,label,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (user_id, device_id) DO UPDATE SET token_hash=excluded.token_hash, label=excluded.label, created_at=excluded.created_at, last_used_at=NULL, expires_at=excluded.expires_at`,
+      [sha256(token), user.id, deviceId, String(label ?? '').slice(0, 60) || null, at, new Date(core.now().getTime() + DEVICE_MS).toISOString()]);
+    auditSafe(user.id, 'DEVICE_ENROLLED', { deviceId }, ip);
+    return { token };
+  };
+  core.deviceLogin = async (token, deviceId, ip) => {
+    const key = `device|${ip}`; const f = failures.get(key);
+    if (f && f.until > Date.now()) throw new AppError('LOCKED', 'محاولات كثيرة. حاول بعد بضع دقائق.', 429);
+    const row = typeof token === 'string' && token.length >= 32 && token.length <= 128 && okDeviceId(deviceId)
+      ? await db.one('SELECT d.*, u.active ua FROM device_tokens d JOIN users u ON u.id=d.user_id WHERE d.token_hash=$1', [sha256(token)]) : null;
+    if (!row || row.device_id !== deviceId || !row.ua || row.expires_at < nowIso()) {
+      const c = (f && Date.now() - f.last < LOCK_MS ? f.count : 0) + 1;
+      failures.set(key, { count: c, last: Date.now(), until: c >= MAX_FAIL ? Date.now() + LOCK_MS : 0 });
+      auditSafe(row?.user_id, 'DEVICE_LOGIN_FAILED', {}, ip);
+      throw new AppError('BAD_DEVICE', 'انتهت صلاحية الدخول السريع. سجّل الدخول بكلمة المرور.', 401);
+    }
+    failures.delete(key);
+    const user = await db.one('SELECT * FROM users WHERE id=$1', [row.user_id]);
+    await db.query('UPDATE device_tokens SET last_used_at=$1, expires_at=$2 WHERE id=$3', [nowIso(), new Date(core.now().getTime() + DEVICE_MS).toISOString(), row.id]);
+    const session = await startSession(user);
+    auditSafe(user.id, 'DEVICE_LOGIN', { deviceId }, ip);
+    return { token: session, user: publicUser(user) };
+  };
+  // The phone gives up its own token (after 3 wrong attempts, or when quick login is turned off). Token-authenticated: no session needed.
+  core.forgetDevice = async (token, deviceId, ip) => {
+    if (typeof token !== 'string' || !okDeviceId(deviceId)) return { removed: false };
+    const r = await db.one('DELETE FROM device_tokens WHERE token_hash=$1 AND device_id=$2 RETURNING user_id', [sha256(token), deviceId]);
+    if (r) auditSafe(r.user_id, 'DEVICE_REVOKED', { deviceId, by: 'device' }, ip);
+    return { removed: !!r };
+  };
+  core.deviceStatus = async (user, deviceId) => ({ enrolled: okDeviceId(deviceId) && !!(await db.one('SELECT 1 FROM device_tokens WHERE user_id=$1 AND device_id=$2 AND expires_at > $3', [user.id, deviceId, nowIso()])) });
+  core.revokeDevice = async (user, deviceId, ip) => {
+    if (okDeviceId(deviceId)) await db.query('DELETE FROM device_tokens WHERE user_id=$1 AND device_id=$2', [user.id, deviceId]);
+    auditSafe(user.id, 'DEVICE_REVOKED', { deviceId, by: 'user' }, ip);
+    return { ok: true };
   };
   core.logout = async (token) => { if (token) await db.query('DELETE FROM sessions WHERE token_hash=$1', [sha256(token)]); };
   core.userByToken = async (token) => {
@@ -143,6 +194,7 @@ async function createCore(opts = {}) {
     if (!(await verifyPassword(String(oldPw ?? ''), row.password_hash))) throw new AppError('BAD_LOGIN', 'كلمة المرور الحالية غير صحيحة', 401);
     checkPasswordStrength(newPw);
     await db.query('UPDATE users SET password_hash=$1, must_change_password=FALSE WHERE id=$2', [await hashPassword(newPw), user.id]);
+    await db.query('DELETE FROM device_tokens WHERE user_id=$1', [user.id]); // quick login must be set up again with the new password
     auditSafe(user.id, 'PASSWORD_CHANGED', {}, ip);
   };
   // Admin password re-check for destructive actions (delete / edit operations, delete distributors and sessions).
@@ -202,7 +254,7 @@ async function createCore(opts = {}) {
           const a = !!active;
           await c.query('UPDATE distributors SET active=$1 WHERE id=$2', [a, id]);
           await c.query('UPDATE users SET active=$1 WHERE distributor_id=$2', [a, id]);
-          if (!a) await c.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]);
+          if (!a) { await c.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]); await c.query('DELETE FROM device_tokens WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]); }
         }
         await core.audit(c, admin.id, 'DISTRIBUTOR_UPDATED', { id, name, active, username }, ip);
         emit({ type: 'distributors' });
@@ -226,6 +278,7 @@ async function createCore(opts = {}) {
       // free the username so it can be reused, keep the account row for history
       await c.query("UPDATE users SET active=FALSE, username = 'deleted-' || id || '-' || username WHERE distributor_id=$1", [id]);
       await c.query('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]);
+      await c.query('DELETE FROM device_tokens WHERE user_id IN (SELECT id FROM users WHERE distributor_id=$1)', [id]);
       await core.audit(c, admin.id, 'DISTRIBUTOR_DELETED', { id, name: d.name }, ip);
       emit({ type: 'distributors' });
       return { deleted: true, name: d.name };
@@ -239,6 +292,7 @@ async function createCore(opts = {}) {
       if (!u) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
       await c.query('UPDATE users SET password_hash=$1, must_change_password=TRUE WHERE id=$2', [hash, u.id]);
       await c.query('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+      await c.query('DELETE FROM device_tokens WHERE user_id=$1', [u.id]);
       await core.audit(c, admin.id, 'PASSWORD_RESET', { distributorId: id }, ip);
     });
     return { newPassword: pw };

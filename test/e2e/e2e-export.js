@@ -83,6 +83,7 @@ async function download(page, clickFn) { const [dl] = await Promise.all([page.wa
         Share: { share: async (o) => { window.__shared.push(o); if (window.__slow) await new Promise((r) => setTimeout(r, 1500)); return {}; } },
       } };
     });
+    await apk.addInitScript(() => localStorage.setItem('cp_update_pref', 'off')); // no update window over the export buttons
     const ap = await apk.newPage(); ap.on('pageerror', (e) => errors.push(String(e)));
     await login(ap, 'admin', PW);
     await ap.goto(BASE + `/#/z/${sid}`); await ap.waitForSelector('button:has-text("PDF")');

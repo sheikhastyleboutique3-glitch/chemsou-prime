@@ -131,6 +131,9 @@ html[data-theme="dark"] .notice.warn { background: #3b2e0a; color: #fde68a; } ht
 .filters label { margin-top: 4px; }
 .bottom-nav a { min-width: 0; flex: 1 1 0; font-size: .62rem; padding: 7px 2px; }
 
+.lock-overlay { position: fixed; inset: 0; z-index: 120; background: var(--bg); overflow: auto; padding-top: env(safe-area-inset-top); }
+.lock-overlay .login { margin-top: 12vh; }
+
 /* multi-select */
 .bulk-tools { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 8px; }
 .list-item.sel { border-color: var(--primary); box-shadow: inset 0 0 0 2px var(--primary); }

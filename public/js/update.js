@@ -1,4 +1,4 @@
-import { h, clear, toast } from './util.js';
+import { h, clear, toast, modal } from './util.js';
 
 // Automatic updates.
 // 1) Web app: the server reports its deployed version. When it changes, the page reloads itself as soon as it is safe
@@ -32,13 +32,33 @@ async function fetchVersion(fresh = false) {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   latest = await r.json(); return latest;
 }
+// ---- what to do when a newer APK exists (chosen in «حسابي»): ask at every login / remind once a day / update by itself / stay silent ----
+export const UPDATE_PREFS = [['ask', 'اسألني عند كل دخول (الآن أو لاحقاً)'], ['daily', 'ذكّرني مرة في اليوم'], ['auto', 'حدّث تلقائياً عند الدخول'], ['off', 'لا تنبّهني']];
+export const updatePref = () => { const p = localStorage.getItem('cp_update_pref'); return UPDATE_PREFS.some(([k]) => k === p) ? p : 'ask'; };
+let promptedThisLaunch = false; let launchBuild = null; // newest APK build known when the app was opened
+/** Called right after a login / unlock. Shows the "update now or later" window for a newer APK. */
+export async function promptUpdateAtLogin() {
+  if (promptedThisLaunch || !apkBuild()) return; promptedThisLaunch = true;
+  let v; try { v = await fetchVersion(true); } catch { return; }
+  const pref = updatePref(); launchBuild = Math.max(apkBuild(), v.apk?.build || 0); if (pref === 'off') return;
+  const mine = apkBuild();
+  if (!v.apk || v.apk.build <= mine) return;
+  if (pref === 'daily' && Date.now() - (+localStorage.getItem('cp_update_asked_at') || 0) < 24 * 3600 * 1000) return;
+  if (pref === 'auto') { toast('جارٍ تحديث التطبيق تلقائياً…', 'info', 3000); return installApk(v.apk); }
+  localStorage.setItem('cp_update_asked_at', String(Date.now()));
+  const r = await modal('يتوفر تحديث للتطبيق', h('div', null, h('p', null, `الإصدار الجديد #${v.apk.build} (أنت على #${mine}).`), h('p', { class: 'muted small' }, 'التحديث يحمّل الملف ثم تظهر شاشة التثبيت من أندرويد. يمكنك تغيير هذا التنبيه من «حسابي».')),
+    [{ label: 'تحديث الآن', value: 'now', cls: 'primary' }, { label: 'لاحقاً', value: 'later' }]);
+  if (r === 'now') await installApk(v.apk);
+}
+
 export async function checkForUpdate() {
   let v;
   try { v = await fetchVersion(); } catch { return; }
   if (current === null) current = v.version;
   else if (v.version !== current) reloadWhenSafe();
   const mine = apkBuild();
-  if (mine && v.apk && v.apk.build > mine && localStorage.getItem('cp_apk_dismiss') !== String(v.apk.build) && !pendingReload) {
+  // the login window ("now / later") already told the user: no second banner on top of it during the same launch
+  if (mine && v.apk && v.apk.build > mine && updatePref() !== 'off' && launchBuild !== null && v.apk.build > launchBuild && !document.querySelector('.overlay') && localStorage.getItem('cp_apk_dismiss') !== String(v.apk.build) && !pendingReload) {
     showBanner(h('div', { class: 'update-banner' },
       h('div', null, h('strong', null, `إصدار جديد من التطبيق (#${v.apk.build})`), h('div', { class: 'small' }, 'اضغط «تحديث» ثم «تثبيت» في شاشة أندرويد.')),
       h('div', { class: 'row gap' }, h('button', { class: 'btn small primary', onClick: () => installApk(v.apk) }, 'تحديث'),
@@ -88,6 +108,8 @@ export function versionCard() {
       mine ? h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'آخر APK متاح'), h('span', null, v?.apk ? `#${v.apk.build}` : '—')) : null,
       newer ? h('button', { class: 'btn big primary', onClick: () => installApk(v.apk) }, `⬇ تحديث إلى #${v.apk.build}`)
         : h('p', { class: 'muted' }, mine ? 'التطبيق محدّث ✓ (الشاشات والميزات تتحدّث تلقائياً من الخادم)' : 'الموقع يتحدّث تلقائياً.'),
+      h('label', { class: 'muted small' }, 'عند وجود تحديث جديد:'),
+      h('select', { class: 'input', onChange: (e) => { localStorage.setItem('cp_update_pref', e.target.value); toast('تم الحفظ', 'ok'); } }, UPDATE_PREFS.map(([k, l]) => h('option', { value: k, selected: updatePref() === k }, l))),
       h('button', { class: 'btn', disabled: checking, onClick: async () => { render(v, true); try { const nv = await fetchVersion(true); render(nv); toast(nv.apk && mine && nv.apk.build > mine ? 'يتوفر تحديث' : 'لا يوجد تحديث جديد', 'ok'); } catch { render(v); toast('تعذر الاتصال بالخادم', 'err'); } } }, checking ? 'جارٍ التحقق…' : '🔄 التحقق من التحديثات'));
   };
   render(latest); if (!latest) fetchVersion().then(render).catch(() => {});

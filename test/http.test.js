@@ -193,3 +193,25 @@ test('HTTP: distributors cannot delete or edit operations, sessions or distribut
     assert.equal((await a.call('GET', '/api/auth/me')).status, 200, 'a wrong confirmation password does not log the admin out');
   } finally { s.close(); }
 });
+
+test('HTTP: quick login endpoints', async () => {
+  const s = await boot();
+  try {
+    const dev = 'phone-http-0001';
+    assert.equal((await s.client().call('POST', '/api/auth/device/enroll', { password: 'x', deviceId: dev })).status, 401, 'enroll needs a session');
+    const h = s.client(); await h.login('hisham', 'hisham-pass-1234');
+    assert.equal((await h.call('POST', '/api/auth/device/enroll', { password: 'nope', deviceId: dev })).status, 403);
+    assert.equal((await h.call('GET', '/api/auth/me')).status, 200, 'a wrong confirmation password does not log out');
+    const e = await h.call('POST', '/api/auth/device/enroll', { password: 'hisham-pass-1234', deviceId: dev, label: 'Pixel' });
+    assert.equal(e.status, 200); assert.equal((await h.call('GET', `/api/auth/device?deviceId=${dev}`)).json.enrolled, true);
+    const fresh = s.client();
+    const l = await fresh.call('POST', '/api/auth/device-login', { token: e.json.token, deviceId: dev });
+    assert.equal(l.status, 200); assert.match(fresh.cookie, /^cp_session=/);
+    assert.match(l.headers.get('set-cookie'), /HttpOnly/i);
+    assert.equal((await fresh.call('GET', '/api/my/summary')).status, 200);
+    assert.equal((await fresh.call('GET', '/api/admin/dashboard')).status, 403, 'quick login keeps the same role limits');
+    assert.equal((await s.client().call('POST', '/api/auth/device-login', { token: 'bad'.repeat(20), deviceId: dev })).status, 401);
+    assert.equal((await s.client().call('POST', '/api/auth/device/forget', { token: e.json.token, deviceId: dev })).json.removed, true);
+    assert.equal((await s.client().call('POST', '/api/auth/device-login', { token: e.json.token, deviceId: dev })).status, 401);
+  } finally { s.close(); }
+});
