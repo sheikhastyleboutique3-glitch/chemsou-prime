@@ -1,5 +1,6 @@
 import { h, clear, state, toast, modal, beep } from './util.js';
 import { post, NetError, ApiError } from './api.js';
+import { isApk, isLegacyApk } from './update.js';
 
 // Quick unlock: fingerprint (or the phone's screen lock) instead of the password, and a lock in front of the app.
 //  - Only inside the Android app (native BiometricAuthNative + SecureStorage plugins). Not offered in the browser.
@@ -93,9 +94,15 @@ export async function offerQuick(user, password) {
   const i = quickInfo();
   if (!quickSupported() || i.enabled || localStorage.getItem(`cp_quick_asked_${user.username}`) || !(await quickAvailable()).ok) return;
   localStorage.setItem(`cp_quick_asked_${user.username}`, '1');
-  const r = await modal('الدخول السريع', h('p', null, 'هل تريد الدخول في المرة القادمة ببصمة الإصبع أو بقفل الشاشة بدلاً من كلمة المرور؟ يمكنك تغيير ذلك من «حسابي».'), [{ label: 'تفعيل', value: 'ok', cls: 'primary' }, { label: 'لاحقاً', value: null }]);
+  // password known (just typed): one tap. Already signed in from a saved session: ask for the password inside the window.
+  const pw = password ? null : h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: 'كلمة المرور الحالية للتأكيد', dir: 'ltr' });
+  const r = await modal('الدخول السريع', h('div', null, h('p', null, 'هل تريد فتح التطبيق ببصمة الإصبع أو بقفل الشاشة بدلاً من كلمة المرور؟ يمكنك تغيير ذلك لاحقاً من «حسابي» أو «الإعدادات».'), pw),
+    [{ label: 'تفعيل', value: 'ok', cls: 'primary' }, { label: 'لاحقاً', value: null }]);
   if (r !== 'ok') return;
-  try { await enableQuick(user, password); toast('تم تفعيل الدخول بالبصمة / قفل الشاشة', 'ok'); } catch (e) { toast(e.message, 'err', 6000); }
+  const used = password || pw?.value;
+  if (!used) { toast('أدخل كلمة المرور لتفعيل الميزة', 'warn'); localStorage.removeItem(`cp_quick_asked_${user.username}`); return; }
+  try { await enableQuick(user, used); toast('تم تفعيل الدخول بالبصمة / قفل الشاشة', 'ok'); }
+  catch (e) { toast(e.message, 'err', 6000); localStorage.removeItem(`cp_quick_asked_${user.username}`); }
 }
 
 // ---- the lock screen (boot and coming back to the app) ----
@@ -159,7 +166,11 @@ export function quickCard(afterChange) {
   const render = async () => {
     const i = quickInfo(); const av = await quickAvailable();
     clear(body);
-    if (!quickSupported()) { body.append(h('p', { class: 'muted' }, 'الدخول بالبصمة أو قفل الشاشة متاح داخل تطبيق الأندرويد (حدّث التطبيق إلى آخر إصدار إن لم تجده).')); return; }
+    if (!quickSupported()) {
+      body.append(h('div', { class: 'notice warn' }, isApk() ? (isLegacyApk() ? 'تطبيقك قديم ولا يدعم الدخول بالبصمة. نزّل آخر إصدار وثبّته فوق القديم.' : 'تطبيقك لا يحتوي هذه الميزة بعد. حدّث التطبيق إلى آخر إصدار.') : 'الدخول بالبصمة أو قفل الشاشة متاح داخل تطبيق الأندرويد فقط.'),
+        isApk() ? h('a', { class: 'btn primary', href: 'https://github.com/sheikhastyleboutique3-glitch/chemsou-prime/releases/latest', target: '_blank', rel: 'noopener' }, '⬇ تنزيل آخر إصدار') : null);
+      return;
+    }
     if (i.enabled && !i.locked) {
       body.append(h('div', { class: 'notice' }, '✓ مفعّل: يُطلب منك البصمة أو قفل الشاشة عند فتح التطبيق. بعد 3 محاولات خاطئة تلزم كلمة المرور.'),
         h('button', { class: 'btn', onClick: async () => { await disableQuick(); toast('تم إيقاف الدخول السريع', 'ok'); render(); } }, 'إيقاف'));

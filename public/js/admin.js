@@ -8,6 +8,7 @@ import { versionCard } from './update.js';
 import { runExport, exportCsvFromServer, dailyReportPdf } from './exports.js';
 import { saveFile } from './files.js';
 import { notificationsCard, notificationPrompt } from './notify.js';
+import { quickCard } from './quick.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -395,7 +396,7 @@ export async function settingsView(root) {
     h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
     h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
     h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
-    notificationsCard(), versionCard(), scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
+    quickCard(), notificationsCard(), versionCard(), scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
     h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
 }
 // Pair the Bluetooth scanner with the phone (Android Settings > Bluetooth), set it to keyboard/HID mode, then test here.

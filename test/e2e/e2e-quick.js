@@ -151,6 +151,40 @@ async function newApp(browser, { native = true, ua = 'Mozilla/5.0 (Linux; Androi
     await W.page.goto(BASE + '/'); await W.page.evaluate(() => localStorage.setItem('cp_update_pref', 'off')); await passwordLogin(W.page, 'ayoub', 'ayoub-pass-1234'); await W.page.waitForSelector('.stats'); await sleep(500);
     check('in a normal browser no offer and no lock', (await W.page.locator('.overlay').count()) === 0 && (await W.page.locator('.lock-overlay').count()) === 0);
 
+    // ---------- 10b. what was reported missing: admin «الإعدادات», saved session, old app ----------
+    const AD = await newApp(browser); allErrors.push(AD.errors); const ad = AD.page;
+    await ad.goto(BASE + '/'); await ad.evaluate(() => { localStorage.setItem('cp_update_pref', 'off'); localStorage.setItem('cp_quick_asked_admin', '1'); });
+    await passwordLogin(ad, 'admin', 'Admin-Pass-123'); await ad.waitForSelector('.stats'); await sleep(600);
+    await ad.goto(BASE + '/#/settings'); await ad.waitForSelector('h2:has-text("الإعدادات")'); await sleep(600);
+    check('the ADMIN «الإعدادات» page has the fingerprint / screen-lock card with an enable button', (await ad.locator('h3:has-text("الدخول بالبصمة")').count()) === 1 && (await ad.locator('button:has-text("تفعيل البصمة")').count()) === 1);
+    check('and the update-choice list is there too', (await ad.locator('select.input option:has-text("اسألني عند كل دخول")').count()) === 1);
+    await ad.screenshot({ path: path.join(SHOTS, 'quick-08-admin-settings.png'), fullPage: true });
+    await ad.fill('input[placeholder="كلمة المرور الحالية للتأكيد"]', 'Admin-Pass-123'); await ad.click('button:has-text("تفعيل البصمة")'); await sleep(1500);
+    check('the admin can enable it from «الإعدادات»', !!(await ks(ad)));
+    // already signed in (saved session), never asked: the offer appears at launch and asks for the password inside the window
+    const SV = await newApp(browser); allErrors.push(SV.errors); const sv = SV.page;
+    await sv.goto(BASE + '/'); await sv.evaluate(() => { localStorage.setItem('cp_update_pref', 'off'); localStorage.setItem('cp_quick_asked_ayoub', '1'); });
+    await passwordLogin(sv, 'ayoub', 'ayoub-pass-1234'); await sv.waitForSelector('.stats'); await sleep(500);
+    await sv.evaluate(() => localStorage.removeItem('cp_quick_asked_ayoub')); await sv.reload();
+    await sv.waitForSelector('.overlay .sheet:has-text("الدخول السريع")', { timeout: 10000 });
+    check('opening the app with a saved session (no password typed) still offers fingerprint, asking for the password in the window', (await sv.locator('.overlay input[type=password]').count()) === 1);
+    await sv.fill('.overlay input[type=password]', 'wrong-pass-123'); await sv.click('.overlay button:has-text("تفعيل")'); await sleep(1200);
+    check('a wrong password is refused with a message and the offer will come again', (await ks(sv)) === null && (await sv.locator('.toast:has-text("كلمة المرور غير صحيحة")').count()) >= 1);
+    await sv.reload(); await sv.waitForSelector('.overlay .sheet:has-text("الدخول السريع")', { timeout: 10000 });
+    await sv.fill('.overlay input[type=password]', 'ayoub-pass-1234'); await sv.click('.overlay button:has-text("تفعيل")'); await sleep(1500);
+    check('the right password enables it', !!(await ks(sv)));
+    // an old app shell: Android WebView without the build marker and without the new plugins
+    const OLD = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ar', isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13; SM-A135F Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36' });
+    await OLD.addInitScript(() => { window.Capacitor = { isNativePlatform: () => true, Plugins: {} }; });
+    const op = await OLD.newPage(); await op.goto(BASE + '/'); await op.evaluate(() => localStorage.setItem('cp_quick_asked_abdelilah', '1'));
+    await passwordLogin(op, 'abdelilah', 'abdelilah-pass-1234');
+    await op.waitForSelector('.overlay .sheet:has-text("يتوفر تحديث للتطبيق")', { timeout: 15000 });
+    check('an OLD app (no build marker) is also told to update, as «تطبيقك قديم»', (await op.locator('.overlay:has-text("تطبيقك قديم")').count()) === 1);
+    await op.click('.overlay button:has-text("لاحقاً")'); await sleep(500);
+    await op.goto(BASE + '/#/account'); await op.waitForSelector('h3:has-text("الدخول بالبصمة")'); await sleep(500);
+    check('on an old app the fingerprint card explains it and offers the download', (await op.locator('text=تطبيقك قديم ولا يدعم الدخول بالبصمة').count()) === 1 && (await op.locator('a:has-text("تنزيل آخر إصدار")').count()) === 1);
+    check('the version card says the installed app is old', (await op.locator('text=APK قديم').count()) === 1);
+
     // ---------- 11. update window at login ----------
     const U = await newApp(browser, { ua: 'Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile ChemsouPrimeApk/1' }); allErrors.push(U.errors);
     const u = U.page; await u.goto(BASE + '/'); await u.evaluate(() => localStorage.setItem('cp_quick_asked_abdelilah', '1'));
