@@ -8,6 +8,8 @@
     "patch-manifest": "node configure.js --patch-manifest"
   },
   "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "^9.1.2",
+    "@aparajita/capacitor-secure-storage": "^7.1.6",
     "@capacitor-community/bluetooth-le": "^7.3.2",
     "@capacitor/android": "^7.4.0",
     "@capacitor/cli": "^7.4.0",

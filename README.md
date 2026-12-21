@@ -66,6 +66,12 @@ Other features: filtered search (status, distributor / warehouse, date range, te
 - **Notifications** (Android system notifications, the phone's default sound and vibration): the admin is notified of deliveries, cancellations and return declarations (bursts grouped per distributor). A distributor is notified of new parcels assigned to them, a parcel taken back to the warehouse, an admin correction on one of their operations, and their returns received at the warehouse. Each event can be turned off in «حسابي» / «الإعدادات». They arrive while the app is open or in the background; a fully closed app receives nothing until it is opened (that would need Firebase push).
 - **Updates:** screens and features come from the server, so the app updates itself after every deploy. When a new APK is published, the app shows «تحديث»: it downloads the APK from GitHub Releases and opens Android's installer (one tap on «تثبيت»; the first time Android asks to allow installs from this app). «الإصدار والتحديثات» in «حسابي» / «الإعدادات» shows the installed version and checks for updates.
 
+## Quick unlock (fingerprint / screen lock)
+
+Android app only. After a password login the user can turn it on («حسابي»). The app is then locked at start and after a minute away until the fingerprint or the phone's screen lock is used. The server gives each phone a secret token (stored hashed, 90 days sliding, bound to the phone); on the phone it sits in the Android Keystore and is read only after the prompt succeeds. **Three wrong fingerprints** delete the token (phone and server), end the session and require the **password**; that password login turns quick unlock back on by itself. Password change/reset, deactivation or deletion revoke all tokens. PIN attempts inside Android's own prompt follow Android's limit.
+
+At login the app also shows a window when a newer APK exists («تحديث الآن» / «لاحقاً»); the choice for later logins (ask / once a day / automatic / never) is in «حسابي».
+
 ## Status model
 
 | Status | Meaning | Physical custody |
@@ -110,6 +116,8 @@ CHROME_PATH=… node test/e2e/e2e-hw.js          # 33 checks: Bluetooth scanners
 CHROME_PATH=… node test/e2e/e2e-flow.js        # 22 checks: sessions/Z report, intake-first, direct mode, filters, phone width
 CHROME_PATH=… node test/e2e/e2e-edit.js        # 22 checks: delete/restore/edit operations, distributors, sessions
 CHROME_PATH=… node test/e2e/e2e-nav.js         # 12 checks: back button, back key closes dialogs/camera
+CHROME_PATH=… node test/e2e/e2e-quick.js       # 40 checks: quick unlock, 3 strikes, relock, update window and preferences
+CHROME_PATH=… node test/e2e/e2e-export.js      # 13 checks: CSV/PDF downloads, PDF structure, Android share path
 CHROME_PATH=… node test/e2e/e2e-counters.js    # 9 checks: every home / Z-report number opens a list of exactly the parcels it counts
 CHROME_PATH=… node test/e2e/e2e-notify.js      # 18 checks: workflow notifications per role, grouping, settings, native channel
 ```

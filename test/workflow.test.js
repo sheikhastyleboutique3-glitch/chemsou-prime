@@ -547,3 +547,49 @@ test('distributor home numbers open exactly the parcels they count', async () =>
   await assert.rejects(() => core.distributorSummaryParcels(h, 'x'), (e) => e.code === 'BAD_INPUT');
   await assert.rejects(() => core.distributorSummaryParcels({ role: 'ADMIN', id: 1 }, 'assigned'), (e) => e.status === 403);
 });
+
+test('quick login (device token): enroll needs the password, token is hashed, revoked by password change/reset/deactivation', async () => {
+  const { core, admin, dist } = await setup();
+  const h = dist.hisham.user; const dev = 'phone-1234-abcd';
+  await assert.rejects(() => core.enrollDevice(h, 'wrong-pass-123', dev, 'Samsung'), (e) => e.code === 'BAD_PASSWORD' && e.status === 403);
+  await assert.rejects(() => core.enrollDevice(h, 'hisham-pass-1234', 'x', 'Samsung'), (e) => e.code === 'BAD_INPUT');
+  const { token } = await core.enrollDevice(h, 'hisham-pass-1234', dev, 'Samsung');
+  assert.ok(token.length >= 40);
+  const stored = (await core.db.one('SELECT token_hash FROM device_tokens')).token_hash;
+  assert.notEqual(stored, token); assert.match(stored, /^[0-9a-f]{64}$/);
+  const r = await core.deviceLogin(token, dev, '9.9.9.9');
+  assert.equal((await core.userByToken(r.token)).username, 'hisham'); assert.equal(r.user.role, 'DISTRIBUTOR');
+  await assert.rejects(() => core.deviceLogin(token, 'another-phone-1', '9.9.9.9'), (e) => e.code === 'BAD_DEVICE', 'a token is bound to its phone');
+  // re-enrolling the same phone replaces the old token
+  const second = await core.enrollDevice(h, 'hisham-pass-1234', dev, 'Samsung');
+  await assert.rejects(() => core.deviceLogin(token, dev, '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+  assert.ok((await core.deviceLogin(second.token, dev, '9.9.9.9')).token);
+  assert.equal((await core.deviceStatus(h, dev)).enrolled, true);
+  // the phone can give its token up (after 3 wrong attempts) without a session
+  assert.equal((await core.forgetDevice(second.token, dev)).removed, true);
+  await assert.rejects(() => core.deviceLogin(second.token, dev, '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+  // password change revokes
+  const t3 = (await core.enrollDevice(h, 'hisham-pass-1234', dev)).token;
+  await core.changePassword(h, 'hisham-pass-1234', 'brand-new-pass-1', '1.1.1.1');
+  await assert.rejects(() => core.deviceLogin(t3, dev, '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+  // admin reset revokes; deactivation blocks
+  const s = dist.shamsou.user; const t4 = (await core.enrollDevice(s, 'shamsou-pass-1234', dev)).token;
+  await core.resetDistributorPassword(admin, dist.shamsou.id);
+  await assert.rejects(() => core.deviceLogin(t4, dev, '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+  const a = dist.ayoub.user; const t5 = (await core.enrollDevice(a, 'ayoub-pass-1234', dev)).token;
+  await core.updateDistributor(admin, dist.ayoub.id, { active: false });
+  await assert.rejects(() => core.deviceLogin(t5, dev, '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+  assert.equal((await core.db.one('SELECT COUNT(*)::int n FROM device_tokens WHERE user_id=$1', [a.id])).n, 0);
+  // admin can use it too, and an expired token (91 days) is refused
+  const ad = await core.enrollDevice(admin, 'Admin-Pass-123', 'admin-phone-1');
+  assert.equal((await core.deviceLogin(ad.token, 'admin-phone-1', '9.9.9.9')).user.role, 'ADMIN');
+  core.now = ((n) => () => new Date(n() .getTime() + 91 * 24 * 3600 * 1000))(core.now);
+  await assert.rejects(() => core.deviceLogin(ad.token, 'admin-phone-1', '9.9.9.9'), (e) => e.code === 'BAD_DEVICE');
+});
+
+test('quick login: guessing tokens is rate limited per address', async () => {
+  const { core } = await setup();
+  for (let i = 0; i < 5; i++) await assert.rejects(() => core.deviceLogin('x'.repeat(43), 'phone-1234-abcd', '5.5.5.5'), (e) => e.code === 'BAD_DEVICE');
+  await assert.rejects(() => core.deviceLogin('x'.repeat(43), 'phone-1234-abcd', '5.5.5.5'), (e) => e.code === 'LOCKED');
+  await assert.rejects(() => core.deviceLogin('x'.repeat(43), 'phone-1234-abcd', '6.6.6.6'), (e) => e.code === 'BAD_DEVICE', 'other addresses unaffected');
+});

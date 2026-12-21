@@ -1,10 +1,11 @@
 import { h, clear, state, toast, debounce, EVENT_AR, $ } from './util.js';
-import { get, post, setUnauthorizedHandler, onConnectivity, onRealtime, startRealtime, stopRealtime, flushQueue, queued, onQueueChange, wipeLocalUserData } from './api.js';
+import { get, post, NetError, setUnauthorizedHandler, onConnectivity, onRealtime, startRealtime, stopRealtime, flushQueue, queued, onQueueChange, wipeLocalUserData } from './api.js';
 import * as D from './dist.js';
 import * as A from './admin.js';
 import { labelsView } from './labels.js';
 import { resetScanHandlers } from './hid.js';
-import { startUpdateChecks, checkForUpdate, versionCard } from './update.js';
+import { startUpdateChecks, checkForUpdate, versionCard, promptUpdateAtLogin } from './update.js';
+import { quickInfo, lockScreen, watchRelock, quickCard, restoreAfterPassword, offerQuick } from './quick.js';
 import { stockinView } from './stockin.js';
 import { handleRealtimeForNotifications, notificationsCard } from './notify.js';
 import { zReportView, sessionListView } from './session.js';
@@ -31,9 +32,14 @@ function loginScreen() {
   app.append(h('div', { class: 'login' }, h('img', { src: '/icons/icon.svg', alt: '', class: 'logo' }), h('h1', null, 'Chemsou Prime'), h('p', { class: 'muted' }, 'إدارة توزيع الطرود والمستودع'),
     h('form', { class: 'card', onSubmit: async (e) => {
       e.preventDefault(); err.hidden = true;
-      try { const r = await post('/api/auth/login', { username: u.value.trim(), password: p.value }); await enter(r.user); }
+      try {
+        const pw = p.value; const r = await post('/api/auth/login', { username: u.value.trim(), password: pw });
+        const back = await restoreAfterPassword(r.user, pw); // locked out earlier: the password brings quick unlock back
+        await enter(r.user); if (back) toast('عاد الدخول بالبصمة / قفل الشاشة للعمل', 'ok'); else if (!r.user.mustChangePassword) offerQuick(r.user, pw);
+      }
       catch (ex) { err.textContent = ex.message; err.hidden = false; }
     } }, u, p, err, h('button', { class: 'btn big primary' }, 'دخول'))));
+  if (quickInfo().locked) err.after?.call(err, h('div', { class: 'notice warn' }, 'بعد 3 محاولات خاطئة يلزم الدخول بكلمة المرور. بعدها يعود الدخول بالبصمة تلقائياً.'));
 }
 
 async function enter(user) {
@@ -42,6 +48,7 @@ async function enter(user) {
   shell(); startRealtime();
   if (user.role === 'DISTRIBUTOR') flushQueue();
   route();
+  promptUpdateAtLogin();
 }
 function forcePassword() {
   clear(app).append(h('div', { class: 'login' }, h('h2', null, 'يجب تغيير كلمة المرور'), h('p', { class: 'muted' }, 'هذه كلمة مرور مؤقتة. اختر كلمة مرور جديدة للمتابعة.'), A.passwordForm(),
@@ -91,7 +98,7 @@ const ROUTES = {
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
-    notificationsCard(), versionCard(), A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
+    quickCard(), notificationsCard(), versionCard(), A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
 }
 
 async function route() {
@@ -138,6 +145,16 @@ onRealtime((e) => {
 (async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
   startUpdateChecks();
-  try { const r = await get('/api/auth/me'); await enter(r.user); }
-  catch { loginScreen(); }
+  let me = null; try { me = (await get('/api/auth/me')).user; } catch (e) { void (e instanceof NetError); }
+  // Quick unlock on: the app is locked in front of everything (even with a valid session) until fingerprint / screen lock.
+  const q = quickInfo();
+  if (q.enabled && !q.locked) {
+    const r = await lockScreen(me);
+    if (r.user) return enter(r.user);
+    return loginScreen();
+  }
+  if (me) return enter(me);
+  loginScreen();
 })();
+// Coming back to the app after a minute away asks for the unlock again.
+watchRelock(() => !!state.user, (r) => { if (r.user) return; state.user = null; stopRealtime(); loginScreen(); });

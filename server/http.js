@@ -63,6 +63,16 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
     res.cookie('cp_session', r.token, cookieOpts);
     res.json({ user: meInfo(r.user) });
   });
+  // quick login (fingerprint / screen lock). enroll needs a session AND the password; device-login needs only the device token.
+  app.post('/api/auth/device/enroll', needUser, async (req, res) => res.json(await core.enrollDevice(req.user, req.body?.password, req.body?.deviceId, req.body?.label, req.ip)));
+  app.post('/api/auth/device-login', async (req, res) => {
+    const r = await core.deviceLogin(req.body?.token, req.body?.deviceId, req.ip);
+    res.cookie('cp_session', r.token, cookieOpts);
+    res.json({ user: meInfo(r.user) });
+  });
+  app.post('/api/auth/device/forget', async (req, res) => res.json(await core.forgetDevice(req.body?.token, req.body?.deviceId, req.ip)));
+  app.get('/api/auth/device', needUser, async (req, res) => res.json(await core.deviceStatus(req.user, String(req.query.deviceId || ''))));
+  app.post('/api/auth/device/revoke', needUser, async (req, res) => res.json(await core.revokeDevice(req.user, req.body?.deviceId, req.ip)));
   app.post('/api/auth/logout', async (req, res) => { await core.logout(req.token); res.clearCookie('cp_session', { path: '/' }); res.json({ ok: true }); });
   app.get('/api/auth/me', needUser, async (req, res) => res.json({ user: meInfo(req.user) }));
   app.post('/api/auth/change-password', needUser, async (req, res) => { await core.changePassword(req.user, req.body?.oldPassword, req.body?.newPassword, req.ip); res.json({ ok: true }); });
