@@ -161,3 +161,29 @@ html[data-theme="dark"] .notice.warn { background: #3b2e0a; color: #fde68a; } ht
   .top, .bottom-nav, .noprint, .offline-banner, .toasts, .btn, .icon-btn { display: none !important; }
   body, .card, .tbl-wrap { background: #fff !important; color: #000 !important; } .main { padding: 0; max-width: none; }
 }
+
+/* ---- window motion (all dialogs); the update window gets an animated icon ---- */
+@keyframes cp-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cp-rise { from { transform: translateY(42px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes cp-pop { from { transform: scale(.94) translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes cp-out { to { opacity: 0; } }
+@keyframes cp-sink { to { transform: translateY(36px); opacity: 0; } }
+@keyframes cp-pulse { 0% { transform: scale(.8); opacity: .55; } 70%, 100% { transform: scale(1.55); opacity: 0; } }
+@keyframes cp-arrow { 0%, 100% { transform: translateY(-3px); } 50% { transform: translateY(4px); } }
+@keyframes cp-in { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
+.overlay { animation: cp-fade .2s ease-out both; backdrop-filter: blur(2px); }
+.overlay .sheet { animation: cp-rise .34s cubic-bezier(.2, .85, .25, 1) both; }
+@media (min-width: 640px) { .overlay .sheet { animation-name: cp-pop; } }
+.overlay.closing { animation: cp-out .18s ease-in both; pointer-events: none; }
+.overlay.closing .sheet { animation: cp-sink .18s ease-in both; }
+.update-body { text-align: center; }
+.update-hero { position: relative; width: 84px; height: 84px; margin: 4px auto 12px; border-radius: 50%; background: linear-gradient(135deg, #14b8a6, #0f5f59); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 22px rgba(15, 118, 110, .35); }
+.update-hero .ico { width: 38px; height: 38px; margin: 0; animation: cp-arrow 1.4s ease-in-out infinite; }
+.update-hero .pulse { position: absolute; inset: 0; border-radius: 50%; border: 3px solid #14b8a6; animation: cp-pulse 1.8s ease-out infinite; }
+.update-ver { font-size: 1.15rem; font-weight: 800; margin: 4px 0; }
+.update-window .sheet-body { animation: cp-in .4s .12s ease-out both; }
+.update-window .row { animation: cp-in .4s .22s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .overlay, .overlay .sheet, .overlay.closing, .overlay.closing .sheet, .update-hero .ico, .update-hero .pulse, .update-window .sheet-body, .update-window .row { animation: none !important; }
+  .update-hero .pulse { display: none; }
+}
