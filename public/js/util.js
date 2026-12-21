@@ -90,15 +90,17 @@ export function trapBack(close) {
 }
 
 // ---- dialogs ----
-export function modal(title, body, actions = []) {
+export function modal(title, body, actions = [], { cls = '' } = {}) {
   return new Promise((resolve) => {
     let release = () => {};
-    const close = (v) => { release(); ov.remove(); resolve(v); };
+    // the window fades / slides out for a moment before it is removed; the answer is delivered at once
+    const leave = () => { ov.classList.add('closing'); setTimeout(() => ov.remove(), 180); };
+    const close = (v) => { release(); leave(); resolve(v); };
     const ov = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true', onClick: (e) => { if (e.target === ov) close(null); } },
-      h('div', { class: 'sheet' }, h('h3', null, title), h('div', { class: 'sheet-body' }, body),
+      h('div', { class: `sheet ${cls}`.trim() }, h('h3', null, title), h('div', { class: 'sheet-body' }, body),
         h('div', { class: 'row gap' }, actions.map((a) => h('button', { class: `btn ${a.cls || ''}`, onClick: () => close(a.value) }, a.label)))));
     document.body.append(ov);
-    release = trapBack(() => { release = () => {}; ov.remove(); resolve(null); });
+    release = trapBack(() => { release = () => {}; leave(); resolve(null); });
     ov.querySelector('input,textarea,button')?.focus?.();
   });
 }

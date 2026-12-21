@@ -1,4 +1,5 @@
 import { h, clear, toast, modal } from './util.js';
+import { icon } from './icons.js';
 
 // Automatic updates.
 // 1) Web app: the server reports its deployed version. When it changes, the page reloads itself as soon as it is safe
@@ -46,8 +47,11 @@ export async function promptUpdateAtLogin() {
   if (pref === 'daily' && Date.now() - (+localStorage.getItem('cp_update_asked_at') || 0) < 24 * 3600 * 1000) return;
   if (pref === 'auto') { toast('جارٍ تحديث التطبيق تلقائياً…', 'info', 3000); return installApk(v.apk); }
   localStorage.setItem('cp_update_asked_at', String(Date.now()));
-  const r = await modal('يتوفر تحديث للتطبيق', h('div', null, h('p', null, `الإصدار الجديد #${v.apk.build} (أنت على #${mine}).`), h('p', { class: 'muted small' }, 'التحديث يحمّل الملف ثم تظهر شاشة التثبيت من أندرويد. يمكنك تغيير هذا التنبيه من «حسابي».')),
-    [{ label: 'تحديث الآن', value: 'now', cls: 'primary' }, { label: 'لاحقاً', value: 'later' }]);
+  const r = await modal('يتوفر تحديث للتطبيق', h('div', { class: 'update-body' },
+    h('div', { class: 'update-hero' }, h('span', { class: 'pulse' }), icon('download')),
+    h('p', { class: 'update-ver' }, `الإصدار الجديد #${v.apk.build}`, h('span', { class: 'muted' }, ` (أنت على #${mine})`)),
+    h('p', { class: 'muted small' }, 'التحديث يحمّل الملف ثم تظهر شاشة التثبيت من أندرويد. يمكنك تغيير هذا التنبيه من «حسابي».')),
+    [{ label: 'تحديث الآن', value: 'now', cls: 'primary' }, { label: 'لاحقاً', value: 'later' }], { cls: 'update-window' });
   if (r === 'now') await installApk(v.apk);
 }
 

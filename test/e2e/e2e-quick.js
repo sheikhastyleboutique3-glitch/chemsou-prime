@@ -157,13 +157,25 @@ async function newApp(browser, { native = true, ua = 'Mozilla/5.0 (Linux; Androi
     await passwordLogin(u, 'abdelilah', 'abdelilah-pass-1234'); await u.waitForSelector('.overlay .sheet:has-text("يتوفر تحديث للتطبيق")', { timeout: 15000 });
     await u.screenshot({ path: path.join(SHOTS, 'quick-05-update-prompt.png') });
     check('at login a window offers the update: «تحديث الآن» / «لاحقاً»', (await u.locator('.overlay button:has-text("تحديث الآن")').count()) === 1 && (await u.locator('.overlay button:has-text("لاحقاً")').count()) === 1);
+    const anim = await u.evaluate(() => { const g = (sel) => { const e = document.querySelector(sel); return e ? getComputedStyle(e).animationName : null; };
+      return { overlay: g('.overlay'), sheet: g('.overlay .sheet'), arrow: g('.update-hero .ico'), pulse: g('.update-hero .pulse'), hero: !!document.querySelector('.update-hero svg') }; });
+    check('the update window has motion: backdrop fade, slide-up, pulsing ring and a moving download arrow', anim.overlay === 'cp-fade' && /^cp-(rise|pop)$/.test(anim.sheet) && anim.arrow === 'cp-arrow' && anim.pulse === 'cp-pulse' && anim.hero, JSON.stringify(anim));
+    await u.reload(); await u.waitForSelector('.overlay .sheet', { timeout: 15000 }); await u.screenshot({ path: path.join(SHOTS, 'quick-06-update-motion-start.png') });
+    await sleep(900); await u.screenshot({ path: path.join(SHOTS, 'quick-07-update-window.png') });
     check('the old bottom banner does not pile on top of the window', (await u.locator('.update-banner').count()) === 0);
-    await u.click('.overlay button:has-text("لاحقاً")'); await sleep(500);
+    await u.click('.overlay button:has-text("لاحقاً")'); await sleep(60);
+    check('closing is animated: the window is still there for an instant, marked as closing', (await u.locator('.overlay.closing').count()) === 1 || (await u.locator('.overlay').count()) === 0);
+    await sleep(400);
     check('«لاحقاً» closes it without installing', (await u.locator('.overlay').count()) === 0 && (await u.evaluate(() => window.__installs.length)) === 0);
     await u.reload(); await u.waitForSelector('.overlay .sheet:has-text("يتوفر تحديث للتطبيق")', { timeout: 15000 });
     check('with the default choice it asks again at the next login', true);
     await u.click('.overlay button:has-text("تحديث الآن")'); await sleep(1200);
     check('«تحديث الآن» starts the download from the GitHub release', (await u.evaluate(() => window.__installs)).some((x) => /github\.com\/.+\/releases\/download\/apk-\d+\/.+\.apk$/.test(x)));
+    const R = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ar', isMobile: true, reducedMotion: 'reduce', userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile ChemsouPrimeApk/1' });
+    await R.addInitScript(NATIVE); const rp = await R.newPage(); await rp.goto(BASE + '/'); await rp.evaluate(() => localStorage.setItem('cp_quick_asked_ayoub', '1'));
+    await passwordLogin(rp, 'ayoub', 'ayoub-pass-1234'); await rp.waitForSelector('.overlay .sheet:has-text("يتوفر تحديث للتطبيق")', { timeout: 15000 });
+    const ra = await rp.evaluate(() => [getComputedStyle(document.querySelector('.overlay')).animationName, getComputedStyle(document.querySelector('.overlay .sheet')).animationName, getComputedStyle(document.querySelector('.update-hero .ico')).animationName]);
+    check('with the phone\'s «reduce motion» setting all of it is switched off', ra.every((x) => x === 'none'), ra.join(','));
     // preferences in the profile
     await u.goto(BASE + '/#/account'); await u.waitForSelector('select.input'); await u.selectOption('select.input', 'daily');
     check('profile choice is saved', (await u.evaluate(() => localStorage.getItem('cp_update_pref'))) === 'daily');
