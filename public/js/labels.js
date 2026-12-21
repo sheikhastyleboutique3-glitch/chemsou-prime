@@ -1,5 +1,7 @@
 import { h, clear, toast, beep } from './util.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
+import { saveFile } from './files.js';
+import { labelsToPdf } from './pdf.js';
 import { bluetoothPrintSupported, connectPrinter, disconnectPrinter, printerName, sendToPrinter, canvasToEscPos, ESC_INIT, feed } from './printer.js';
 
 // The barcode engine (bwip-js, ~1 MB) is loaded only when this page is opened.
@@ -110,8 +112,11 @@ export async function labelsView(root) {
 
   const sysBtn = h('button', { class: 'btn big', onClick: async () => {
     if (!items.length) return toast('أضف أرقام تتبع أولاً', 'warn');
-    if (isNativeApp()) return toast('الطباعة عبر النظام غير متاحة داخل التطبيق. استخدم طابعة البلوتوث أو افتح الموقع في Chrome.', 'warn', 6000);
     const bw = await loadBwip();
+    if (isNativeApp()) { // the Android WebView cannot print: build a PDF (one label per page) and share it to the print service / RawBT
+      const canvases = []; for (const t of items) canvases.push(await makeLabelCanvas(bw, t, { type, widthDots: SIZES[size] }));
+      await saveFile(`labels-${size}mm.pdf`, labelsToPdf(canvases, size), 'application/pdf'); return;
+    }
     const sheet = h('div', { class: 'print-sheet' });
     for (const t of items) sheet.append(h('img', { src: (await makeLabelCanvas(bw, t, { type, widthDots: SIZES[size] })).toDataURL('image/png'), style: `width:${size - 6}mm` }));
     const st = h('style', null, `@page { size: ${size}mm auto; margin: 3mm; }`);
@@ -119,7 +124,7 @@ export async function labelsView(root) {
     const done = () => { sheet.remove(); st.remove(); document.body.classList.remove('printing-labels'); };
     window.addEventListener('afterprint', done, { once: true });
     window.print(); setTimeout(done, 60000);
-  } }, '🖨 طباعة عبر النظام (Wi-Fi / USB / RawBT)');
+  } }, isNativeApp() ? '📄 ملف PDF للملصقات (للطباعة أو المشاركة)' : '🖨 طباعة عبر النظام (Wi-Fi / USB)');
 
   root.append(h('h2', null, 'طباعة ملصقات الطرود'), h('div', { class: 'notice' }, '📶 قارئ البلوتوث جاهز: امسح أي باركود ليُضاف إلى القائمة.'),
     optBox, paste,

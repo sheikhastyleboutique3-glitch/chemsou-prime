@@ -1,5 +1,7 @@
-import { h, clear, toast, fmt, confirmBox, confirmWithPassword, download, STATUS } from './util.js';
+import { h, clear, toast, fmt, confirmBox, confirmWithPassword, STATUS } from './util.js';
 import { get, post, NetError } from './api.js';
+import { runExport, exportCsvFromServer, zReportPdf } from './exports.js';
+import { saveFile } from './files.js';
 
 // Daily work session (Z report). The admin opens one session per working day; warehouse intake, assignment and
 // RECEIVER require it. Closing produces a permanent, numbered Z report.
@@ -84,8 +86,8 @@ export async function zReportView(root, id) {
     ...Object.entries(byDist).map(([name, list]) => h('details', { class: 'card' }, h('summary', null, `${name}: ${list.length}`),
       h('div', { class: 'list' }, list.map((o) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(o.tracking)}` }, h('span', { class: 'mono' }, o.tracking), h('span', { class: 'small' }, STATUS[o.status]?.[0])))))),
     h('div', { class: 'row gap wrap noprint' },
-      h('button', { class: 'btn', onClick: async () => { const r = await fetch(`/api/admin/sessions/${id}/csv`, { credentials: 'same-origin' }); download(`${zNo(z.number)}.csv`, await r.text()); } }, '⬇ CSV'),
-      h('button', { class: 'btn', onClick: () => window.print() }, '🖨 PDF / طباعة'),
+      h('button', { class: 'btn', onClick: () => runExport(`zcsv${id}`, 'تجهيز CSV', () => exportCsvFromServer(`/api/admin/sessions/${id}/csv`, `${zNo(z.number)}.csv`)) }, '⬇ CSV'),
+      h('button', { class: 'btn', onClick: () => runExport(`zpdf${id}`, 'تجهيز PDF', async () => saveFile(`${zNo(z.number)}.pdf`, await zReportPdf(s), 'application/pdf')) }, '📄 PDF'),
       s.provisional ? h('button', { class: 'btn bad', onClick: () => closeSessionFlow(s) }, '■ إغلاق الجلسة وإصدار التقرير النهائي') : null,
       !s.provisional && !s.hidden ? h('button', { class: 'btn', onClick: async () => { const r = await confirmWithPassword(`إخفاء ${zNo(z.number)}`, 'تختفي الجلسة من القائمة وتبقى محفوظة، ويمكن إظهارها لاحقاً.', { okLabel: 'إخفاء' }); if (!r) return; try { await post(`/api/admin/sessions/${id}/hide`, r); toast('تم الإخفاء', 'ok'); location.hash = '#/reports'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🙈 إخفاء الجلسة') : null,
       s.hidden ? h('button', { class: 'btn', onClick: async () => { const r = await confirmWithPassword(`إظهار ${zNo(z.number)}`, null, { needReason: false, okLabel: 'إظهار', danger: false }); if (!r) return; try { await post(`/api/admin/sessions/${id}/unhide`, r); toast('تم الإظهار', 'ok'); location.reload(); } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '👁 إظهار الجلسة') : null,
