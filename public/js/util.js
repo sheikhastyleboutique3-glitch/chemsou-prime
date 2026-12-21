@@ -147,8 +147,4 @@ export function beep(kind = 'ok') {
   try { navigator.vibrate?.(kind === 'ok' ? 60 : kind === 'dup' ? [40, 40, 40] : [200, 80, 200]); } catch { /* ignore */ }
 }
 
-export function download(filename, text, mime = 'text/csv;charset=utf-8') {
-  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: mime })), download: filename });
-  document.body.append(a); a.click(); a.remove();
-}
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };

@@ -1,10 +1,12 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmWithPassword, debounce, download, beep } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmWithPassword, debounce, beep } from './util.js';
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner, sessionsListView, MOVE_TYPE } from './session.js';
 import { adminHistory, opButtons, deleteOp } from './ops.js';
 import { versionCard } from './update.js';
+import { runExport, exportCsvFromServer, dailyReportPdf } from './exports.js';
+import { saveFile } from './files.js';
 import { notificationsCard, notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -287,7 +289,7 @@ function filtersPanel() {
       const r = await get(`/api/admin/query?${qs(100, offset)}`);
       if (!more) res.append(h('div', { class: 'row between wrap' }, h('strong', { class: 'result-count' }, `النتائج: ${r.total} طرد`),
         h('div', { class: 'row gap' },
-          h('button', { class: 'btn small', onClick: async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; }; download('parcels.csv', '\ufeff' + [['Tracking', 'الحالة', 'الموزع', 'تاريخ الإدخال', 'تاريخ الإسناد', 'آخر تحديث'].map(cell).join(','), ...all.map((p) => [p.tracking, p.statusAr, p.distributor || 'المستودع', p.registeredAt, p.assignedAt || '', p.updatedAt].map(cell).join(','))].join('\r\n')); } }, '⬇ CSV'),
+          h('button', { class: 'btn small', onClick: () => runExport('pcsv', 'تجهيز CSV', async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; }; return saveFile('parcels.csv', '\ufeff' + [['Tracking', 'الحالة', 'الموزع', 'تاريخ الإدخال', 'تاريخ الإسناد', 'آخر تحديث'].map(cell).join(','), ...all.map((p) => [p.tracking, p.statusAr, p.distributor || 'المستودع', p.registeredAt, p.assignedAt || '', p.updatedAt].map(cell).join(','))].join('\r\n'), 'text/csv;charset=utf-8'); }) }, '⬇ CSV'),
           h('button', { class: 'btn small', onClick: async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; sessionStorage.setItem('cp_label_queue', JSON.stringify(all.map((p) => p.tracking))); location.hash = '#/labels'; } }, '🏷️ ملصقات'))),
         h('div', { class: 'list results' }));
       const list = res.querySelector('.results');
@@ -354,8 +356,8 @@ async function dailyReportView(root) {
       r.lists[tab].length ? table(['Tracking', 'الموزع', 'الوقت', 'ملاحظة'], r.lists[tab].map((x) => h('tr', null, h('td', null, h('a', { href: `#/search/${encodeURIComponent(x.tracking)}` }, mono(x.tracking))), h('td', null, x.distributor), h('td', null, fmt(x.at)), h('td', { dir: 'auto' }, x.note || '')))) : h('p', { class: 'muted center' }, 'لا توجد طرود'),
       h('div', { class: 'row gap wrap noprint' },
         r.closed ? null : h('button', { class: 'btn primary', onClick: async () => { if (await confirmBox('إغلاق اليوم', `سيتم حفظ لقطة نهائية لتقرير ${date}. لا يتم تعديل أي سجل عمليات.`, 'إغلاق')) { try { await post(`/api/admin/reports/${date}/close`); toast('تم إغلاق اليوم', 'ok'); location.reload(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'إغلاق اليوم'),
-        h('button', { class: 'btn', onClick: async () => { const res = await fetch(`/api/admin/reports/${date}/csv`, { credentials: 'same-origin' }); download(`daily-closing-${date}.csv`, await res.text()); } }, '⬇ CSV'),
-        h('button', { class: 'btn', onClick: () => window.print() }, '🖨 PDF / طباعة')),
+        h('button', { class: 'btn', onClick: () => runExport(`dcsv${date}`, 'تجهيز CSV', () => exportCsvFromServer(`/api/admin/reports/${date}/csv`, `daily-closing-${date}.csv`)) }, '⬇ CSV'),
+        h('button', { class: 'btn', onClick: () => runExport(`dpdf${date}`, 'تجهيز PDF', async () => saveFile(`daily-closing-${date}.pdf`, await dailyReportPdf(r), 'application/pdf')) }, '📄 PDF')),
       h('h3', { class: 'noprint' }, 'الأيام المُغلقة'), h('div', { class: 'chips noprint' }, closings.length ? closings.map((c) => h('button', { class: `chip ${c.date === date ? 'on' : ''}`, onClick: () => { date = c.date; sessionStorage.setItem('cp_report_date', date); load(); } }, c.date)) : h('span', { class: 'muted' }, 'لا يوجد')));
   }
   await load();
