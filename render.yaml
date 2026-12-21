@@ -16,6 +16,14 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      - key: CF_TURN_KEY_ID
+        sync: false
+      - key: CF_TURN_API_TOKEN
+        sync: false
+      - key: METERED_APP
+        sync: false
+      - key: METERED_API_KEY
+        sync: false
       - key: TIMEZONE
         value: Africa/Algiers
       - key: COOKIE_SECURE

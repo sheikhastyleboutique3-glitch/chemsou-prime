@@ -8,6 +8,8 @@ import { startUpdateChecks, checkForUpdate, versionCard, promptUpdateAtLogin } f
 import { quickInfo, lockScreen, watchRelock, quickCard, restoreAfterPassword, offerQuick } from './quick.js';
 import { stockinView } from './stockin.js';
 import { handleRealtimeForNotifications, notificationsCard } from './notify.js';
+import { chatHeaderButton, refreshUnread, chatListView, chatThreadView } from './chat.js';
+import { initCalls, onCallEvent, endActiveCall } from './rtc.js';
 import { zReportView, sessionListView } from './session.js';
 
 const app = $('#app');
@@ -45,7 +47,7 @@ function loginScreen() {
 async function enter(user, { password = null } = {}) {
   state.user = user; state.timezone = user.timezone || state.timezone;
   if (user.mustChangePassword) return forcePassword();
-  shell(); startRealtime();
+  shell(); startRealtime(); initCalls(); refreshUnread();
   if (user.role === 'DISTRIBUTOR') flushQueue();
   route();
   // after login / unlock: first the update window, then (once) the offer to use the fingerprint instead of the password
@@ -56,7 +58,7 @@ function forcePassword() {
     h('button', { class: 'btn', onClick: logout }, 'تسجيل الخروج')));
   document.addEventListener('cp-pw-changed', () => enter(state.user), { once: true });
 }
-async function logout() { try { await post('/api/auth/logout'); } catch { /* offline: cookie cleared server-side on expiry */ } state.user = null; stopRealtime(); wipeLocalUserData(); loginScreen(); }
+async function logout() { endActiveCall(); try { await post('/api/auth/logout'); } catch { /* offline: cookie cleared server-side on expiry */ } state.user = null; stopRealtime(); wipeLocalUserData(); loginScreen(); }
 setUnauthorizedHandler(() => { if (state.user) { state.user = null; stopRealtime(); toast('انتهت الجلسة، يرجى تسجيل الدخول', 'warn'); loginScreen(); } });
 
 // ---------------- shell ----------------
@@ -69,6 +71,7 @@ let main, banner, backBtn;
 function parentOf(hash) {
   const [a] = hash.split('/');
   const [, id, sub] = hash.split('/');
+  if (a === 'chat' && id) return '#/chat';
   if (a === 'z' && sub) return `#/z/${id}`;
   return { p: '#/', distributor: '#/distributors', z: '#/reports', search: hash.includes('/') ? '#/search' : '#/', list: '#/', mine: '#/' }[a] || '#/';
 }
@@ -80,7 +83,7 @@ function shell() {
   const nav = h('nav', { class: 'bottom-nav' }, NAV[state.user.role].map(([i, l, href]) => h('a', { href, 'data-href': href }, h('span', { class: 'ni' }, i), h('span', { class: 'nl' }, l))));
   clear(app).append(
     h('header', { class: 'top' }, h('div', { class: 'brand' }, (backBtn = h('button', { class: 'back-btn', type: 'button', hidden: '', 'aria-label': 'رجوع', onClick: goBack }, '→ رجوع')), h('img', { src: '/icons/icon.svg', alt: '' }), h('strong', null, 'Chemsou Prime')),
-      h('div', { class: 'row gap' }, h('span', { class: 'muted who' }, state.user.displayName), h('button', { class: 'icon-btn', title: 'السمة', onClick: cycleTheme }, '🌓'), h('button', { class: 'icon-btn', title: 'خروج', 'aria-label': 'خروج', onClick: logout }, '⎋'))),
+      h('div', { class: 'row gap' }, h('span', { class: 'muted who' }, state.user.displayName), chatHeaderButton(), h('button', { class: 'icon-btn', title: 'السمة', onClick: cycleTheme }, '🌓'), h('button', { class: 'icon-btn', title: 'خروج', 'aria-label': 'خروج', onClick: logout }, '⎋'))),
     banner, main, nav);
   paintBanner();
 }
@@ -94,8 +97,8 @@ onConnectivity(paintBanner); onQueueChange(paintBanner);
 // ---------------- router ----------------
 const ROUTES = {
   ADMIN: [[/^$/, A.homeView], [/^distributors$/, A.distributorsView], [/^distributor\/(\d+)$/, A.distributorView], [/^assign$/, A.assignView], [/^receiver$/, A.receiverView],
-    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView], [/^z\/(\d+)\/([A-Z_]+)$/, sessionListView]],
-  DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView], [/^mine\/(\w+)$/, D.mineView]],
+    [/^search(?:\/(.+))?$/, A.searchView], [/^reports$/, A.reportsView], [/^log$/, A.logView], [/^settings$/, A.settingsView], [/^list\/([A-Z_]+)$/, A.listView], [/^labels$/, labelsView], [/^chat$/, chatListView], [/^chat\/(\d+)$/, chatThreadView], [/^stockin$/, stockinView], [/^z\/(\d+)$/, zReportView], [/^z\/(\d+)\/([A-Z_]+)$/, sessionListView]],
+  DISTRIBUTOR: [[/^$/, D.homeView], [/^scan$/, D.scanView], [/^p\/(.+)$/, D.parcelView], [/^history$/, D.historyView], [/^account$/, accountView], [/^chat$/, chatThreadView], [/^mine\/(\w+)$/, D.mineView]],
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
@@ -137,6 +140,8 @@ document.addEventListener('visibilitychange', () => { if (state.user && document
 onRealtime((e) => {
   if (e.type === 'reconnected') checkForUpdate(); // a deploy restarts the server, which reconnects the live stream
   if (!state.user) return;
+  if (e.type === 'call') { onCallEvent(e); return; }
+  if (e.type === 'chat' || e.type === 'chat_read') { refreshUnread(); if (e.type === 'chat') handleRealtimeForNotifications(e); return; }
   handleRealtimeForNotifications(e); // system notification with the phone's sound + vibration (or in-app notice)
   if (e.type === 'received' && state.user.role === 'ADMIN') { /* refresh only */ }
   refresh();

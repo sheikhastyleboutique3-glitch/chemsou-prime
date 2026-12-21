@@ -4,7 +4,7 @@ const { createCore } = require('../server/core');
 async function makeWorld(tz = 'Africa/Algiers', extra = {}) {
   let t = new Date('2025-03-10T08:00:00.000Z').getTime();
   const clock = { advance: (ms = 1000) => { t += ms; }, set: (iso) => { t = new Date(iso).getTime(); } };
-  const { openSession, ...coreOpts } = extra;
+  const { openSession, ...coreOpts } = extra; // coreOpts: timezone, callRingMs, env, fetch ...
   const core = await createCore({ timezone: tz, now: () => { t += 1; return new Date(t); }, ...coreOpts });
   await core.createAdmin('admin', 'Admin-Pass-123', 'المدير');
   const admin = await core.userByToken((await core.login('admin', 'Admin-Pass-123', '1.1.1.1')).token);

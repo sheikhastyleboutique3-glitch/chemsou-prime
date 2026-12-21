@@ -215,3 +215,42 @@ test('HTTP: quick login endpoints', async () => {
     assert.equal((await s.client().call('POST', '/api/auth/device-login', { token: e.json.token, deviceId: dev })).status, 401);
   } finally { s.close(); }
 });
+
+test('HTTP: chat and call routes need a login, respect threads, and signalling reaches only the two parties', async () => {
+  const s = await boot();
+  try {
+    const anon = s.client();
+    for (const [m, u, b] of [['GET', '/api/chat/threads'], ['GET', '/api/chat/unread'], ['POST', '/api/chat/1/messages', { body: 'x1' }], ['GET', '/api/rtc/config'], ['POST', '/api/calls', { video: false }], ['POST', '/api/calls/x/signal', { type: 'ice' }]]) assert.equal((await anon.call(m, u, b)).status, 401, `${m} ${u}`);
+    const a = s.client(); await a.login('admin', 'Admin-Pass-123');
+    const h = s.client(); await h.login('hisham', 'hisham-pass-1234');
+    const sh = s.client(); await sh.login('shamsou', 'shamsou-pass-1234');
+    const hid = s.dist.hisham.id;
+    const page = await fetch(s.base + '/'); assert.match(page.headers.get('permissions-policy'), /microphone=\(self\)/); assert.match(page.headers.get('permissions-policy'), /camera=\(self\)/);
+    assert.equal((await a.call('GET', '/api/rtc/config')).json.iceServers[0].urls[0].startsWith('stun:'), true);
+    // chat
+    assert.equal((await h.call('POST', '/api/chat/0/messages', { body: 'من هشام' })).status, 403, 'a distributor cannot name another thread (0 / other id)');
+    assert.equal((await h.call('POST', `/api/chat/${s.dist.shamsou.id}/messages`, { body: 'x1' })).status, 403);
+    assert.equal((await h.call('POST', `/api/chat/${hid}/messages`, { body: 'من هشام' })).status, 201);
+    assert.equal((await sh.call('GET', `/api/chat/${hid}/messages`)).status, 403);
+    assert.equal((await sh.call('GET', `/api/chat/${s.dist.shamsou.id}/messages`)).json.messages.length, 0);
+    assert.equal((await a.call('GET', `/api/chat/${hid}/messages`)).json.messages[0].body, 'من هشام');
+    assert.equal((await h.call('POST', `/api/chat/${hid}/messages`, { body: '' })).status, 400);
+    // realtime delivery
+    const open = async (cl) => { const ctl = new AbortController(); const res = await fetch(s.base + '/api/stream', { headers: { cookie: cl.cookie }, signal: ctl.signal }); const chunks = []; (async () => { try { for await (const c of res.body) chunks.push(Buffer.from(c).toString()); } catch { /* aborted */ } })(); return { text: () => chunks.join(''), stop: () => ctl.abort() }; };
+    const sa = await open(a), sH = await open(h), sS = await open(sh); await new Promise((r) => setTimeout(r, 150));
+    await a.call('POST', `/api/chat/${hid}/messages`, { body: 'رد المدير' });
+    const call = await a.call('POST', '/api/calls', { distributorId: hid, video: true }); assert.equal(call.status, 201);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.match(sH.text(), /"event":"incoming"/); assert.match(sH.text(), /رد المدير/);
+    assert.ok(!/incoming/.test(sS.text()) && !/رد المدير/.test(sS.text()) && !/من هشام/.test(sS.text()), "another distributor receives nothing from Hisham's thread or call");
+    assert.equal((await sh.call('POST', `/api/calls/${call.json.callId}/answer`, { accept: true })).status, 403);
+    assert.equal((await h.call('POST', `/api/calls/${call.json.callId}/answer`, { accept: true })).status, 200);
+    await a.call('POST', `/api/calls/${call.json.callId}/signal`, { type: 'offer', data: { sdp: 'x' } });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.match(sH.text(), /"event":"signal"/); assert.ok(!/signal/.test(sS.text()) && !/"event":"signal"/.test(sa.text()), 'the sender and bystanders do not get the signal');
+    assert.equal((await sh.call('POST', `/api/calls/${call.json.callId}/signal`, { type: 'ice', data: {} })).status, 403);
+    assert.equal((await sh.call('POST', `/api/calls/${call.json.callId}/end`, {})).status, 403);
+    assert.equal((await h.call('POST', `/api/calls/${call.json.callId}/end`, {})).status, 200);
+    sa.stop(); sH.stop(); sS.stop();
+  } finally { s.close(); }
+});

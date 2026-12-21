@@ -22,7 +22,7 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
     res.set({
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-      'Permissions-Policy': 'camera=(self), bluetooth=(self), geolocation=(), microphone=()',
+      'Permissions-Policy': 'camera=(self), microphone=(self), bluetooth=(self), geolocation=()',
     });
     next();
   });
@@ -80,6 +80,11 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   // ---- realtime (SSE) ----
   const clients = new Set();
   core.bus.on('change', (evt) => {
+    if (evt.toUsers) { // targeted (call signalling): only the listed users, nobody else
+      const { toUsers, ...rest } = evt; const msg = `data: ${JSON.stringify(rest)}\n\n`;
+      for (const c of clients) if (toUsers.includes(c.user.id)) c.res.write(msg);
+      return;
+    }
     for (const c of clients) {
       if (c.user.role === 'ADMIN') c.res.write(`data: ${JSON.stringify(evt)}\n\n`);
       else if (evt.distributorId && evt.distributorId === c.user.distributorId) {
@@ -95,6 +100,18 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
     const hb = setInterval(() => res.write(': hb\n\n'), 25000);
     req.on('close', () => { clearInterval(hb); clients.delete(c); });
   });
+
+  // ---- chat and calls (both roles; the server decides which thread a distributor may touch) ----
+  app.get('/api/chat/threads', needUser, async (req, res) => res.json({ threads: await core.chatThreads(req.user) }));
+  app.get('/api/chat/unread', needUser, async (req, res) => res.json(await core.chatUnread(req.user)));
+  app.get('/api/chat/:id/messages', needUser, async (req, res) => res.json(await core.chatMessages(req.user, req.params.id, { after: req.query.after, before: req.query.before, limit: req.query.limit })));
+  app.post('/api/chat/:id/messages', needUser, async (req, res) => res.status(201).json(await core.chatSend(req.user, req.params.id, req.body?.body)));
+  app.post('/api/chat/:id/read', needUser, async (req, res) => res.json(await core.chatRead(req.user, req.params.id)));
+  app.get('/api/rtc/config', needUser, async (req, res) => res.json(await core.iceServers()));
+  app.post('/api/calls', needUser, async (req, res) => res.status(201).json(await core.callStart(req.user, req.body?.distributorId, !!req.body?.video)));
+  app.post('/api/calls/:id/answer', needUser, async (req, res) => res.json(await core.callAnswer(req.user, req.params.id, req.body?.accept === true)));
+  app.post('/api/calls/:id/signal', needUser, async (req, res) => res.json(await core.callSignal(req.user, req.params.id, req.body)));
+  app.post('/api/calls/:id/end', needUser, async (req, res) => res.json(await core.callEnd(req.user, req.params.id)));
 
   // ---- distributor API (always scoped to the session's distributor; never takes a distributor id from the client) ----
   const my = asyncSafe(express.Router());

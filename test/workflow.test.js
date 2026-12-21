@@ -593,3 +593,136 @@ test('quick login: guessing tokens is rate limited per address', async () => {
   await assert.rejects(() => core.deviceLogin('x'.repeat(43), 'phone-1234-abcd', '5.5.5.5'), (e) => e.code === 'LOCKED');
   await assert.rejects(() => core.deviceLogin('x'.repeat(43), 'phone-1234-abcd', '6.6.6.6'), (e) => e.code === 'BAD_DEVICE', 'other addresses unaffected');
 });
+
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+function listen(core) { const ev = []; core.bus.on('change', (e) => ev.push(e)); return ev; }
+
+test('chat: distributors only reach their own thread, admin reaches all, unread and read, immutable', async () => {
+  const { core, admin, dist } = await makeWorld('Africa/Algiers');
+  const ev = listen(core); const h = dist.hisham.user; const s = dist.shamsou.user;
+  const m1 = await core.chatSend(h, null, '  السلام عليكم  ');
+  assert.equal(m1.body, 'السلام عليكم'); assert.equal(m1.fromRole, 'DISTRIBUTOR');
+  await assert.rejects(() => core.chatSend(h, dist.shamsou.id, 'x1'), (e) => e.status === 403);
+  await assert.rejects(() => core.chatMessages(h, dist.shamsou.id), (e) => e.status === 403);
+  await assert.rejects(() => core.chatRead(h, dist.shamsou.id), (e) => e.status === 403);
+  assert.equal((await core.chatMessages(s)).messages.length, 0, "Shamsou does not see Hisham's messages");
+  await assert.rejects(() => core.chatSend(h, null, '   '), (e) => e.code === 'BAD_INPUT');
+  await assert.rejects(() => core.chatSend(h, null, 'x'.repeat(2001)), (e) => e.code === 'BAD_INPUT');
+  const a1 = await core.chatSend(admin, dist.hisham.id, 'وعليكم السلام');
+  await tick();
+  // unread: admin has 1 (from Hisham), Hisham has 1 (from admin)
+  assert.equal((await core.chatUnread(admin)).total, 1); assert.equal((await core.chatUnread(h)).total, 1); assert.equal((await core.chatUnread(s)).total, 0);
+  const th = await core.chatThreads(admin);
+  assert.equal(th.find((t) => t.distributorId === dist.hisham.id).unread, 1);
+  assert.equal(th[0].distributorId, dist.hisham.id, 'thread with the latest message first');
+  assert.equal((await core.chatThreads(h)).length, 1);
+  // realtime events carry only what the receiver needs, with the thread id used for per-user filtering
+  const chatEv = ev.filter((e) => e.type === 'chat');
+  assert.deepEqual(chatEv.map((e) => [e.distributorId, e.fromRole, e.text]), [[dist.hisham.id, 'DISTRIBUTOR', 'السلام عليكم'], [dist.hisham.id, 'ADMIN', 'وعليكم السلام']]);
+  assert.equal((await core.chatRead(admin, dist.hisham.id)).marked, 1);
+  assert.equal((await core.chatUnread(admin)).total, 0); assert.equal((await core.chatUnread(h)).total, 1, "admin reading does not clear the distributor's own unread");
+  assert.equal((await core.chatRead(h)).marked, 1);
+  const page = await core.chatMessages(admin, dist.hisham.id, { limit: 1 });
+  assert.deepEqual([page.messages.length, page.hasMore, page.messages[0].id], [1, true, a1.id]);
+  assert.equal((await core.chatMessages(admin, dist.hisham.id, { after: m1.id })).messages.length, 1);
+  await assert.rejects(() => core.db.query("UPDATE messages SET body='x1' WHERE id=$1", [m1.id]), /cannot be edited/);
+  await assert.rejects(() => core.db.query('DELETE FROM messages'), /cannot be deleted/);
+  // deleted / inactive distributors
+  await core.updateDistributor(admin, dist.ayoub.id, { active: false });
+  await assert.rejects(() => core.chatSend(admin, dist.ayoub.id, 'مرحبا'), (e) => e.code === 'INACTIVE');
+  await assert.rejects(() => core.chatMessages(admin, 9999), (e) => e.status === 404);
+});
+
+test('chat: rate limit', async () => {
+  const { core, dist } = await makeWorld('Africa/Algiers');
+  for (let i = 0; i < 30; i++) await core.chatSend(dist.hisham.user, null, `m${i}`);
+  await assert.rejects(() => core.chatSend(dist.hisham.user, null, 'one too many'), (e) => e.status === 429);
+});
+
+test('calls: ring, answer, signalling only between the two parties, end is logged in the thread', async () => {
+  const { core, admin, dist } = await makeWorld('Africa/Algiers');
+  const ev = listen(core); const h = dist.hisham.user; const s = dist.shamsou.user;
+  const started = await core.callStart(admin, dist.hisham.id, true);
+  assert.equal(started.busy, false); await tick();
+  const inc = ev.find((e) => e.type === 'call' && e.event === 'incoming');
+  assert.deepEqual([inc.toUsers, inc.video, inc.fromRole, inc.fromName], [[h.id], true, 'ADMIN', 'المدير']);
+  await assert.rejects(() => core.callAnswer(s, started.callId, true), (e) => e.status === 403, 'only the called user may answer');
+  await assert.rejects(() => core.callSignal(admin, started.callId, { type: 'offer', data: {} }), (e) => e.status === 403, 'no signalling before it is answered');
+  await core.callAnswer(h, started.callId, true); await tick();
+  assert.ok(ev.some((e) => e.event === 'accepted' && e.toUsers[0] === admin.id));
+  await core.callSignal(admin, started.callId, { type: 'offer', data: { sdp: 'v=0' } });
+  await core.callSignal(h, started.callId, { type: 'answer', data: { sdp: 'v=0' } });
+  await core.callSignal(h, started.callId, { type: 'ice', data: { candidate: 'a' } }); await tick();
+  const sig = ev.filter((e) => e.event === 'signal');
+  assert.deepEqual(sig.map((e) => [e.toUsers[0], e.signal.type]), [[h.id, 'offer'], [admin.id, 'answer'], [admin.id, 'ice']], 'each signal goes only to the other party');
+  await assert.rejects(() => core.callSignal(s, started.callId, { type: 'ice', data: {} }), (e) => e.status === 403, 'a third user cannot inject signals');
+  await assert.rejects(() => core.callSignal(h, started.callId, { type: 'evil', data: {} }), (e) => e.code === 'BAD_INPUT');
+  await assert.rejects(() => core.callSignal(h, started.callId, { type: 'ice', data: 'x'.repeat(30000) }), (e) => e.code === 'BAD_INPUT');
+  await assert.rejects(() => core.callStart(h, null, false), (e) => e.code === 'ALREADY_IN_CALL');
+  await assert.rejects(() => core.callStart(admin, dist.shamsou.id, false), (e) => e.code === 'ALREADY_IN_CALL');
+  await core.callEnd(h, started.callId); await tick();
+  assert.equal(core.callsActive(), 0);
+  assert.ok(ev.some((e) => e.event === 'ended' && e.result === 'answered' && e.toUsers.includes(admin.id) && e.toUsers.includes(h.id)));
+  const log = (await core.chatMessages(admin, dist.hisham.id)).messages.at(-1);
+  assert.deepEqual([log.kind, log.meta.video, log.meta.result, /مكالمة فيديو \(\d+:\d\d\)/.test(log.body)], ['call', true, 'answered', true]);
+  await core.callEnd(h, started.callId); // ending twice is harmless
+  // after the call both can call again
+  assert.equal((await core.callStart(h, null, false)).busy, false);
+});
+
+test('calls: decline, cancel, missed, busy, distributor calling rings every admin and the first answer wins', async () => {
+  const { core, admin, dist } = await makeWorld('Africa/Algiers', { callRingMs: 250 });
+  await core.createAdmin('admin2', 'Admin-Two-123', 'مدير ثان');
+  const admin2 = await core.userByToken((await core.login('admin2', 'Admin-Two-123', '3.3.3.3')).token);
+  const ev = listen(core); const h = dist.hisham.user; const s = dist.shamsou.user;
+  const lastCall = async (did) => (await core.chatMessages(admin, did)).messages.filter((m) => m.kind === 'call').at(-1);
+  // declined
+  let c = await core.callStart(admin, dist.hisham.id, false); await core.callAnswer(h, c.callId, false); await tick();
+  assert.equal((await lastCall(dist.hisham.id)).meta.result, 'declined'); assert.equal(core.callsActive(), 0);
+  // cancelled by the caller before an answer = missed for the callee
+  c = await core.callStart(admin, dist.hisham.id, false); await core.callEnd(admin, c.callId); await tick();
+  assert.equal((await lastCall(dist.hisham.id)).meta.result, 'missed');
+  // nobody answers: missed after the ring time
+  c = await core.callStart(admin, dist.hisham.id, false); await tick(450);
+  assert.equal(core.callsActive(), 0); assert.equal((await lastCall(dist.hisham.id)).meta.result, 'missed');
+  assert.ok(ev.some((e) => e.event === 'ended' && e.callId === c.callId && e.result === 'missed'));
+  // busy callee: Hisham is in a call with the admin, a second admin cannot reach him
+  const first = await core.callStart(admin, dist.hisham.id, false); await core.callAnswer(h, first.callId, true);
+  const second = await core.callStart(admin2, dist.hisham.id, false);
+  assert.equal(second.busy, true); assert.equal(core.callsActive(), 1);
+  assert.equal((await lastCall(dist.hisham.id)).meta.result, 'busy');
+  await core.callEnd(admin, first.callId);
+  // distributor calls: both admins ring, admin2 answers, admin is told it was answered elsewhere
+  ev.length = 0; c = await core.callStart(s, null, false); await tick();
+  const rung = ev.find((e) => e.event === 'incoming').toUsers.sort();
+  assert.deepEqual(rung, [admin.id, admin2.id].sort());
+  await core.callAnswer(admin2, c.callId, true); await tick();
+  assert.ok(ev.some((e) => e.event === 'answered_elsewhere' && e.toUsers.includes(admin.id)));
+  await assert.rejects(() => core.callAnswer(admin, c.callId, true), (e) => e.status === 403, 'the second admin is too late');
+  assert.ok(ev.some((e) => e.event === 'accepted' && e.toUsers[0] === s.id));
+  await core.callEnd(s, c.callId);
+  // a declining admin does not end a call another admin may still answer
+  c = await core.callStart(s, null, true); await core.callAnswer(admin, c.callId, false); assert.equal(core.callsActive(), 1);
+  await core.callAnswer(admin2, c.callId, false); await tick(); assert.equal(core.callsActive(), 0);
+  assert.equal((await lastCall(dist.shamsou.id)).meta.result, 'declined');
+  // an inactive distributor cannot be called
+  await core.updateDistributor(admin, dist.ayoub.id, { active: false });
+  await assert.rejects(() => core.callStart(admin, dist.ayoub.id, false), (e) => e.code === 'INACTIVE');
+});
+
+test('rtc config: STUN by default; Cloudflare / Metered / static TURN when configured; failures fall back to STUN', async () => {
+  const mk = (env, fetchImpl) => makeWorld('Africa/Algiers', { env, fetch: fetchImpl });
+  let w = await mk({}); let r = await w.core.iceServers();
+  assert.equal(r.turn, false); assert.match(r.iceServers[0].urls[0], /^stun:/);
+  let seen; w = await mk({ CF_TURN_KEY_ID: 'kid', CF_TURN_API_TOKEN: 'secret-token' }, async (url, o) => { seen = { url, auth: o.headers.Authorization, body: o.body }; return { ok: true, json: async () => ({ iceServers: [{ urls: ['stun:x'] }, { urls: ['turn:t'], username: 'u', credential: 'c' }] }) }; });
+  r = await w.core.iceServers();
+  assert.equal(r.turn, true); assert.equal(r.iceServers.length, 2);
+  assert.deepEqual([seen.url, seen.auth, JSON.parse(seen.body).ttl], ['https://rtc.live.cloudflare.com/v1/turn/keys/kid/credentials/generate-ice-servers', 'Bearer secret-token', 86400]);
+  await w.core.iceServers(); // cached: no second lookup
+  w = await mk({ METERED_APP: 'myapp', METERED_API_KEY: 'k1' }, async (url) => { seen = url; return { ok: true, json: async () => [{ urls: 'turn:m', username: 'u', credential: 'c' }] }; });
+  r = await w.core.iceServers(); assert.equal(r.turn, true); assert.equal(seen, 'https://myapp.metered.live/api/v1/turn/credentials?apiKey=k1');
+  w = await mk({ TURN_URLS: 'turn:a:3478, turns:a:5349', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'c' });
+  r = await w.core.iceServers(); assert.deepEqual(r.iceServers[1].urls, ['turn:a:3478', 'turns:a:5349']);
+  w = await mk({ CF_TURN_KEY_ID: 'kid', CF_TURN_API_TOKEN: 't' }, async () => { throw new Error('offline'); });
+  r = await w.core.iceServers(); assert.equal(r.turn, false); assert.match(r.iceServers[0].urls[0], /^stun:/);
+});
