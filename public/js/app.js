@@ -35,20 +35,21 @@ function loginScreen() {
       try {
         const pw = p.value; const r = await post('/api/auth/login', { username: u.value.trim(), password: pw });
         const back = await restoreAfterPassword(r.user, pw); // locked out earlier: the password brings quick unlock back
-        await enter(r.user); if (back) toast('عاد الدخول بالبصمة / قفل الشاشة للعمل', 'ok'); else if (!r.user.mustChangePassword) offerQuick(r.user, pw);
+        await enter(r.user, { password: back ? null : pw }); if (back) toast('عاد الدخول بالبصمة / قفل الشاشة للعمل', 'ok');
       }
       catch (ex) { err.textContent = ex.message; err.hidden = false; }
     } }, u, p, err, h('button', { class: 'btn big primary' }, 'دخول'))));
   if (quickInfo().locked) err.after?.call(err, h('div', { class: 'notice warn' }, 'بعد 3 محاولات خاطئة يلزم الدخول بكلمة المرور. بعدها يعود الدخول بالبصمة تلقائياً.'));
 }
 
-async function enter(user) {
+async function enter(user, { password = null } = {}) {
   state.user = user; state.timezone = user.timezone || state.timezone;
   if (user.mustChangePassword) return forcePassword();
   shell(); startRealtime();
   if (user.role === 'DISTRIBUTOR') flushQueue();
   route();
-  promptUpdateAtLogin();
+  // after login / unlock: first the update window, then (once) the offer to use the fingerprint instead of the password
+  promptUpdateAtLogin().finally(() => { if (!user.mustChangePassword) offerQuick(user, password); });
 }
 function forcePassword() {
   clear(app).append(h('div', { class: 'login' }, h('h2', null, 'يجب تغيير كلمة المرور'), h('p', { class: 'muted' }, 'هذه كلمة مرور مؤقتة. اختر كلمة مرور جديدة للمتابعة.'), A.passwordForm(),

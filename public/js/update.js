@@ -9,8 +9,13 @@ import { icon } from './icons.js';
 //    published on GitHub Releases, a banner offers the download.
 
 let current = null, pendingReload = false, banner = null;
-const apkBuild = () => +((/ChemsouPrimeApk\/(\d+)/.exec(navigator.userAgent) || [])[1] || 0);
+// APK #5 and newer put "ChemsouPrimeApk/N" in the user agent. Older shells have no marker but are an Android WebView ("; wv)"):
+// they are treated as build 1 so they are also told to update.
+const marked = () => +((/ChemsouPrimeApk\/(\d+)/.exec(navigator.userAgent) || [])[1] || 0);
+const legacyShell = () => !marked() && /; wv\)/.test(navigator.userAgent) && /Android/.test(navigator.userAgent);
+const apkBuild = () => marked() || (legacyShell() ? 1 : 0);
 export const isApk = () => apkBuild() > 0;
+export const isLegacyApk = () => legacyShell();
 
 function busy() {
   if (document.querySelector('.scanner-overlay, .overlay')) return true;
@@ -49,7 +54,7 @@ export async function promptUpdateAtLogin() {
   localStorage.setItem('cp_update_asked_at', String(Date.now()));
   const r = await modal('يتوفر تحديث للتطبيق', h('div', { class: 'update-body' },
     h('div', { class: 'update-hero' }, h('span', { class: 'pulse' }), icon('download')),
-    h('p', { class: 'update-ver' }, `الإصدار الجديد #${v.apk.build}`, h('span', { class: 'muted' }, ` (أنت على #${mine})`)),
+    h('p', { class: 'update-ver' }, `الإصدار الجديد #${v.apk.build}`, h('span', { class: 'muted' }, legacyShell() ? ' (تطبيقك قديم)' : ` (أنت على #${mine})`)),
     h('p', { class: 'muted small' }, 'التحديث يحمّل الملف ثم تظهر شاشة التثبيت من أندرويد. يمكنك تغيير هذا التنبيه من «حسابي».')),
     [{ label: 'تحديث الآن', value: 'now', cls: 'primary' }, { label: 'لاحقاً', value: 'later' }], { cls: 'update-window' });
   if (r === 'now') await installApk(v.apk);
@@ -107,7 +112,7 @@ export function versionCard() {
     const mine = apkBuild();
     const newer = mine && v?.apk && v.apk.build > mine;
     clear(body).append(
-      h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'التطبيق المثبت'), h('span', null, mine ? `APK #${mine}` : 'الموقع (المتصفح)')),
+      h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'التطبيق المثبت'), h('span', null, legacyShell() ? 'APK قديم (قبل #5)' : mine ? `APK #${mine}` : 'الموقع (المتصفح)')),
       h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'إصدار الخادم'), h('span', { class: 'mono' }, v?.version || '—')),
       mine ? h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'آخر APK متاح'), h('span', null, v?.apk ? `#${v.apk.build}` : '—')) : null,
       newer ? h('button', { class: 'btn big primary', onClick: () => installApk(v.apk) }, `⬇ تحديث إلى #${v.apk.build}`)
