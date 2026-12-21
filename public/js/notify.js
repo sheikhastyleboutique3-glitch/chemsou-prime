@@ -10,8 +10,8 @@ const CHANNEL = 'cp-workflow';
 // Arabic count: 1 طرد, 2 طردين, 3-10 N طرود, 11+ N طرداً
 const parcels = (n) => (n === 1 ? 'طرد' : n === 2 ? 'طردين' : n <= 10 ? `${n} طرود` : `${n} طرداً`);
 export const EVENTS = {
-  ADMIN: [['delivered', 'تم التوصيل من موزع'], ['cancelled', 'إلغاء من موزع'], ['returned', 'إعلان مرتجع من موزع']],
-  DISTRIBUTOR: [['assigned', 'طرود جديدة مسندة إليّ'], ['unassigned', 'طرد أُعيد للمستودع'], ['corrected', 'تعديل المدير لعملية على طرد'], ['returns_received', 'استلام مرتجعاتي في المستودع']],
+  ADMIN: [['delivered', 'تم التوصيل من موزع'], ['cancelled', 'إلغاء من موزع'], ['returned', 'إعلان مرتجع من موزع'], ['chat', 'الرسائل الجديدة'], ['calls', 'المكالمات الفائتة']],
+  DISTRIBUTOR: [['assigned', 'طرود جديدة مسندة إليّ'], ['unassigned', 'طرد أُعيد للمستودع'], ['corrected', 'تعديل المدير لعملية على طرد'], ['returns_received', 'استلام مرتجعاتي في المستودع'], ['chat', 'الرسائل الجديدة'], ['calls', 'المكالمات الفائتة']],
 };
 const native = () => (window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.LocalNotifications) || null;
 const prefKey = () => `cp_notify_${state.user?.id}`;
@@ -79,6 +79,15 @@ function groupedNow(key, item, build) {
 export function handleRealtimeForNotifications(e) {
   const u = state.user; if (!u) return;
   const p = prefs();
+  if (e.type === 'chat') {
+    if (e.fromUserId === u.id) return;
+    const isAdmin = u.role === 'ADMIN'; const url = isAdmin ? `#/chat/${e.distributorId}` : '#/chat';
+    if (isAdmin && e.fromRole === 'ADMIN') return; // another admin wrote: shared inbox, no alert
+    if (document.visibilityState === 'visible' && location.hash === url) return; // the conversation is open on screen
+    if (e.call) { if (/فائتة/.test(e.text) && p.calls) notify('مكالمة فائتة', `${e.fromName}`, { url, tag: `chat|${e.distributorId}` }); return; }
+    if (p.chat) notify(e.fromName, e.text, { url, tag: `chat|${e.distributorId}` });
+    return;
+  }
   if (u.role === 'ADMIN') {
     const map = { DELIVERED: ['delivered', 'تم توصيل', '✅'], CANCELLED: ['cancelled', 'تم إلغاء', '🚫'], RETURN_DECLARED: ['returned', 'مرتجع معلن:', '↩️'] };
     if (e.type === 'parcel' && map[e.action]) {

@@ -9,6 +9,8 @@ import { runExport, exportCsvFromServer, dailyReportPdf } from './exports.js';
 import { saveFile } from './files.js';
 import { notificationsCard, notificationPrompt } from './notify.js';
 import { quickCard } from './quick.js';
+import { callsCard, startCall } from './rtc.js';
+import { icon } from './icons.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم — لم تُسجَّل العملية' : e.message);
@@ -81,6 +83,7 @@ export async function distributorView(root, id) {
     const checks = new Map();
     clear(holder).append(
       h('div', { class: 'row between' }, h('h2', null, d.name), h('span', { class: `badge ${d.active ? 'st-delivered' : 'st-unacc'}` }, d.active ? 'مفعّل' : 'موقوف')),
+      d.active ? h('div', { class: 'row gap wrap' }, h('a', { class: 'btn primary', href: `#/chat/${id}` }, icon('message-circle'), 'رسالة'), h('button', { class: 'btn', onClick: () => startCall(+id, false) }, icon('phone'), 'اتصال صوتي'), h('button', { class: 'btn', onClick: () => startCall(+id, true) }, icon('video'), 'فيديو')) : null,
       h('div', { class: 'row gap wrap' },
         h('button', { class: 'btn', onClick: async () => { const v = await promptText('تعديل الاسم', d.name); if (v) { try { await patch(`/api/admin/distributors/${id}`, { name: v }); load(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'تعديل الاسم'),
         h('button', { class: 'btn', onClick: async () => { if (await confirmBox(d.active ? 'إيقاف الحساب' : 'تفعيل الحساب', d.active ? 'سيتم إنهاء جلساته فوراً ولن يستطيع الدخول.' : 'سيستطيع الدخول مجدداً.')) { await patch(`/api/admin/distributors/${id}`, { active: !d.active }); load(); } } }, d.active ? 'إيقاف' : 'تفعيل'),
@@ -396,7 +399,7 @@ export async function settingsView(root) {
     h('select', { class: 'input', onChange: (e) => saveTz(e.target.value) }, zones.map((z) => h('option', { value: z, selected: z === timezone }, z))),
     h('div', { class: 'row gap' }, custom, h('button', { class: 'btn', onClick: () => custom.value && saveTz(custom.value.trim()) }, 'تطبيق')),
     h('div', { class: 'muted' }, 'تؤثر على عرض الأوقات وحدود اليوم في التقارير.'),
-    quickCard(), notificationsCard(), versionCard(), scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
+    quickCard(), notificationsCard(), callsCard(), versionCard(), scannerTestCard(), passwordForm(), h('h3', null, 'سجل التدقيق'),
     h('button', { class: 'btn', onClick: async () => { const { entries } = await get('/api/admin/audit?limit=150'); clear(audit).append(table(['الوقت', 'المستخدم', 'الإجراء', 'تفاصيل'], entries.map((e) => h('tr', null, h('td', null, fmt(e.timestamp, true)), h('td', null, e.user || '—'), h('td', null, e.action), h('td', { dir: 'ltr', class: 'mono small' }, e.details))))); } }, 'عرض آخر 150 إجراء'), audit);
 }
 // Pair the Bluetooth scanner with the phone (Android Settings > Bluetooth), set it to keyboard/HID mode, then test here.

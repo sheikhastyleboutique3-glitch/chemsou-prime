@@ -17,10 +17,11 @@ const build = Math.max(1, parseInt(process.env.APK_BUILD || '1', 10) || 1);
 if (process.argv.includes('--patch-manifest')) {
   const file = path.join(__dirname, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
   let xml = fs.readFileSync(file, 'utf8');
-  for (const perm of ['android.permission.CAMERA', 'android.permission.VIBRATE']) {
+  for (const perm of ['android.permission.CAMERA', 'android.permission.VIBRATE', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']) {
     if (!xml.includes(perm)) xml = xml.replace('<application', `<uses-permission android:name="${perm}" />\n    <application`);
   }
   if (!xml.includes('android.hardware.camera')) xml = xml.replace('<application', '<uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application');
+  if (!xml.includes('android.hardware.microphone')) xml = xml.replace('<application', '<uses-feature android:name="android.hardware.microphone" android:required="false" />\n    <application');
   fs.writeFileSync(file, xml);
   console.log('AndroidManifest patched:', file);
 

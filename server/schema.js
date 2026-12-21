@@ -189,6 +189,31 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   UNIQUE (user_id, device_id)
 );
 
+-- Chat between the admin side and ONE distributor (a thread per distributor; distributors never see each other's threads).
+-- Messages are never edited or deleted (only read_at is set). kind 'call' rows are the call log shown inside the thread.
+CREATE TABLE IF NOT EXISTS messages (
+  id SERIAL PRIMARY KEY,
+  distributor_id INTEGER NOT NULL REFERENCES distributors(id),
+  sender_user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text','call')),
+  body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
+  meta TEXT,
+  created_at TEXT NOT NULL,
+  read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(distributor_id, id);
+CREATE OR REPLACE FUNCTION cp_message_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'messages cannot be deleted'; END IF;
+  IF NEW.id <> OLD.id OR NEW.distributor_id <> OLD.distributor_id OR NEW.sender_user_id <> OLD.sender_user_id OR NEW.kind <> OLD.kind
+     OR NEW.body <> OLD.body OR NEW.meta IS DISTINCT FROM OLD.meta OR NEW.created_at <> OLD.created_at THEN
+    RAISE EXCEPTION 'messages cannot be edited';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_message_guard BEFORE UPDATE OR DELETE ON messages FOR EACH ROW EXECUTE FUNCTION cp_message_guard();
+CREATE OR REPLACE TRIGGER trg_message_no_truncate BEFORE TRUNCATE ON messages FOR EACH STATEMENT EXECUTE FUNCTION cp_immutable_stmt();
+
 -- Deleted (voided) operations. The event itself is never removed: a void row hides it from state, lists and reports,
 -- with who / when / why. Restoring removes the void row (both actions are also in audit_log).
 CREATE TABLE IF NOT EXISTS event_voids (

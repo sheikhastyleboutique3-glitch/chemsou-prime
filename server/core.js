@@ -869,6 +869,171 @@ async function createCore(opts = {}) {
     return { tracking: tn, status: (await getParcel(c, tn)).current_status };
   });
 
+  // ---------- chat (admin side <-> one distributor) ----------
+  const isAdmin = (u) => u?.role === 'ADMIN';
+  async function threadId(user, raw) {
+    // A distributor always talks in his own thread (asking for another one is refused); the admin side picks the distributor.
+    if (!user) throw new AppError('FORBIDDEN', 'غير مصرّح', 403);
+    if (user.role === 'DISTRIBUTOR') {
+      if (raw != null && +raw !== user.distributorId) { auditSafe(user.id, 'FOREIGN_CHAT_DENIED', { asked: +raw }); throw new AppError('FORBIDDEN', 'غير مصرّح', 403); }
+      return user.distributorId;
+    }
+    const d = await db.one('SELECT id FROM distributors WHERE id=$1 AND deleted_at IS NULL', [+raw]);
+    if (!d) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
+    return d.id;
+  }
+  const preview = (t, n = 100) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  const msgRow = (r) => ({ id: r.id, kind: r.kind, body: r.body, meta: r.meta ? JSON.parse(r.meta) : null, at: r.created_at, readAt: r.read_at, fromUserId: r.sender_user_id, fromRole: r.role, fromName: r.name });
+  const MSG_SELECT = 'SELECT m.*, u.role, u.display_name AS name FROM messages m JOIN users u ON u.id=m.sender_user_id';
+  const sendLog = new Map(); // userId -> timestamps (rate limit)
+
+  core.chatThreads = async (user) => {
+    if (user.role === 'DISTRIBUTOR') {
+      const d = await db.one('SELECT id, name FROM distributors WHERE id=$1', [user.distributorId]);
+      const last = await db.one(`${MSG_SELECT} WHERE m.distributor_id=$1 ORDER BY m.id DESC LIMIT 1`, [d.id]);
+      const unread = (await db.one(`SELECT COUNT(*)::int n FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.distributor_id=$1 AND u.role='ADMIN' AND m.read_at IS NULL`, [d.id])).n;
+      return [{ distributorId: d.id, name: 'الإدارة', last: last ? msgRow(last) : null, unread }];
+    }
+    const rows = await db.query(`SELECT d.id, d.name, d.active,
+        (SELECT COUNT(*)::int FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.distributor_id=d.id AND u.role='DISTRIBUTOR' AND m.read_at IS NULL) unread,
+        (SELECT MAX(id) FROM messages WHERE distributor_id=d.id) last_id
+      FROM distributors d WHERE d.deleted_at IS NULL ORDER BY d.id`);
+    const lastIds = rows.map((r) => r.last_id).filter(Boolean);
+    const lasts = lastIds.length ? Object.fromEntries((await db.query(`${MSG_SELECT} WHERE m.id = ANY($1::int[])`, [lastIds])).map((r) => [r.id, msgRow(r)])) : {};
+    return rows.map((r) => ({ distributorId: r.id, name: r.name, active: !!r.active, unread: r.unread, last: r.last_id ? lasts[r.last_id] : null }))
+      .sort((a, b) => (b.last?.at || '').localeCompare(a.last?.at || '') || a.distributorId - b.distributorId);
+  };
+  core.chatMessages = async (user, rawId, { after, before, limit = 50 } = {}) => {
+    const id = await threadId(user, rawId); limit = Math.min(Math.max(+limit || 50, 1), 200);
+    let rows;
+    if (after) rows = await db.query(`${MSG_SELECT} WHERE m.distributor_id=$1 AND m.id>$2 ORDER BY m.id ASC LIMIT $3`, [id, +after, limit]);
+    else rows = (await db.query(`${MSG_SELECT} WHERE m.distributor_id=$1 ${before ? 'AND m.id<$3' : ''} ORDER BY m.id DESC LIMIT $2`, before ? [id, limit, +before] : [id, limit])).reverse();
+    return { distributorId: id, messages: rows.map(msgRow), hasMore: !after && rows.length === limit };
+  };
+  core.chatSend = async (user, rawId, body) => {
+    const id = await threadId(user, rawId);
+    const text = String(body ?? '').replace(/\r\n/g, '\n').trim();
+    if (!text) throw new AppError('BAD_INPUT', 'الرسالة فارغة');
+    if (text.length > 2000) throw new AppError('BAD_INPUT', 'الرسالة طويلة جداً (الحد 2000 حرف)');
+    const now = Date.now(); const log = (sendLog.get(user.id) || []).filter((t) => now - t < 60000);
+    if (log.length >= 30) throw new AppError('RATE_LIMIT', 'رسائل كثيرة بسرعة. انتظر قليلاً.', 429);
+    log.push(now); sendLog.set(user.id, log);
+    const dist = await db.one('SELECT active FROM distributors WHERE id=$1', [id]);
+    if (isAdmin(user) && !dist.active) throw new AppError('INACTIVE', 'حساب الموزع غير مفعّل');
+    const row = await db.one('INSERT INTO messages(distributor_id,sender_user_id,kind,body,created_at) VALUES ($1,$2,\'text\',$3,$4) RETURNING *', [id, user.id, text, nowIso()]);
+    const m = msgRow({ ...row, role: user.role, name: user.displayName });
+    bus.emit('change', { type: 'chat', distributorId: id, messageId: m.id, fromUserId: user.id, fromRole: user.role, fromName: user.displayName, text: preview(text) });
+    return m;
+  };
+  core.chatRead = async (user, rawId) => {
+    const id = await threadId(user, rawId);
+    const r = await db.query(`UPDATE messages m SET read_at=$3 FROM users u WHERE u.id=m.sender_user_id AND m.distributor_id=$1 AND u.role=$2 AND m.read_at IS NULL RETURNING m.id`, [id, isAdmin(user) ? 'DISTRIBUTOR' : 'ADMIN', nowIso()]);
+    if (r.length) bus.emit('change', { type: 'chat_read', distributorId: id, byRole: user.role });
+    return { marked: r.length };
+  };
+  core.chatUnread = async (user) => {
+    if (user.role === 'DISTRIBUTOR') return { total: (await db.one(`SELECT COUNT(*)::int n FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.distributor_id=$1 AND u.role='ADMIN' AND m.read_at IS NULL`, [user.distributorId])).n };
+    return { total: (await db.one(`SELECT COUNT(*)::int n FROM messages m JOIN users u ON u.id=m.sender_user_id JOIN distributors d ON d.id=m.distributor_id WHERE u.role='DISTRIBUTOR' AND m.read_at IS NULL AND d.deleted_at IS NULL`)).n };
+  };
+
+  // ---------- voice / video calls (WebRTC signalling; media goes phone to phone, never through this server) ----------
+  // A call is between the admin side and one distributor. The state lives in memory (a call cannot outlive a server restart);
+  // the outcome is written to the thread as a 'call' message. Signalling reaches only the two participants.
+  const RING_MS = opts.callRingMs ?? 45000; const MAX_CALL_MS = 3 * 3600 * 1000; const SIGNAL_LIMIT = 400; const SIGNAL_BYTES = 24000;
+  const calls = new Map(); const busyUsers = new Map(); // userId -> callId
+  const toUsers = (ids, evt) => bus.emit('change', { type: 'call', toUsers: ids, ...evt });
+  const callView = (c) => ({ callId: c.id, distributorId: c.distributorId, video: c.video, fromUserId: c.callerId, fromName: c.callerName, fromRole: c.callerRole });
+  async function adminIds() { return (await db.query("SELECT id FROM users WHERE role='ADMIN' AND active")).map((r) => r.id); }
+  async function logCall(c, result) {
+    const seconds = c.answeredAt ? Math.round((Date.now() - c.answeredAt) / 1000) : 0;
+    const kind = c.video ? 'فيديو' : 'صوتية';
+    const body = result === 'answered' ? `مكالمة ${kind} (${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')})`
+      : result === 'declined' ? `مكالمة ${kind} مرفوضة` : result === 'busy' ? `مكالمة ${kind} لم تتم (الطرف مشغول)` : `مكالمة ${kind} فائتة`;
+    try {
+      const row = await db.one('INSERT INTO messages(distributor_id,sender_user_id,kind,body,meta,created_at) VALUES ($1,$2,\'call\',$3,$4,$5) RETURNING *', [c.distributorId, c.callerId, body, JSON.stringify({ callId: c.id, video: c.video, result, seconds }), nowIso()]);
+      bus.emit('change', { type: 'chat', distributorId: c.distributorId, messageId: row.id, fromUserId: c.callerId, fromRole: c.callerRole, fromName: c.callerName, text: body, call: true });
+    } catch (e) { console.error('call log failed:', e.message); }
+  }
+  async function finish(c, result, notify = []) {
+    if (c.state === 'ended') return; c.state = 'ended'; clearTimeout(c.timer); calls.delete(c.id);
+    for (const u of [c.callerId, ...c.calleeIds]) if (busyUsers.get(u) === c.id) busyUsers.delete(u);
+    toUsers([...new Set([c.callerId, ...c.calleeIds, ...notify])], { event: 'ended', callId: c.id, result, distributorId: c.distributorId });
+    await logCall(c, result);
+  }
+  core.callsActive = () => calls.size;
+  core.callStart = async (user, rawId, video) => {
+    const did = await threadId(user, rawId);
+    if (busyUsers.has(user.id)) throw new AppError('ALREADY_IN_CALL', 'أنت في مكالمة بالفعل', 409);
+    const dist = await db.one('SELECT id, active FROM distributors WHERE id=$1', [did]);
+    let callees;
+    if (isAdmin(user)) {
+      if (!dist.active) throw new AppError('INACTIVE', 'حساب الموزع غير مفعّل');
+      callees = (await db.query('SELECT id FROM users WHERE distributor_id=$1 AND active', [did])).map((r) => r.id);
+    } else callees = (await adminIds()).filter((id) => id !== user.id);
+    if (!callees.length) throw new AppError('NO_CALLEE', 'لا يوجد من يرد على الاتصال', 409);
+    const c = { id: crypto.randomUUID(), distributorId: did, callerId: user.id, callerRole: user.role, callerName: user.displayName, video: !!video, state: 'ringing', calleeIds: [], declined: new Set(), startedAt: Date.now(), signals: 0 };
+    const free = callees.filter((id) => !busyUsers.has(id));
+    if (!free.length) { c.calleeIds = callees; await logCall(c, 'busy'); return { callId: c.id, busy: true }; }
+    c.calleeIds = free; calls.set(c.id, c); busyUsers.set(user.id, c.id);
+    c.timer = setTimeout(() => { if (c.state === 'ringing') finish(c, 'missed'); }, RING_MS); c.timer.unref?.();
+    toUsers(free, { event: 'incoming', ...callView(c) });
+    return { callId: c.id, busy: false, ringMs: RING_MS };
+  };
+  const getCall = (id) => { const c = calls.get(String(id)); if (!c) throw new AppError('NO_CALL', 'المكالمة انتهت', 404); return c; };
+  core.callAnswer = async (user, id, accept) => {
+    const c = getCall(id);
+    if (!c.calleeIds.includes(user.id) || c.state !== 'ringing') throw new AppError('FORBIDDEN', 'غير مصرّح', 403);
+    if (!accept) {
+      c.declined.add(user.id);
+      if (c.declined.size >= c.calleeIds.length) await finish(c, 'declined');
+      return { ok: true };
+    }
+    if (busyUsers.has(user.id)) throw new AppError('ALREADY_IN_CALL', 'أنت في مكالمة بالفعل', 409);
+    c.state = 'active'; c.answeredBy = user.id; c.answeredAt = Date.now(); clearTimeout(c.timer);
+    c.timer = setTimeout(() => finish(c, 'answered'), MAX_CALL_MS); c.timer.unref?.();
+    busyUsers.set(user.id, c.id);
+    toUsers(c.calleeIds.filter((u) => u !== user.id), { event: 'answered_elsewhere', callId: c.id });
+    toUsers([c.callerId], { event: 'accepted', callId: c.id, calleeName: user.displayName });
+    return { ok: true };
+  };
+  core.callSignal = async (user, id, signal) => {
+    const c = getCall(id);
+    const peer = user.id === c.callerId ? c.answeredBy : user.id === c.answeredBy ? c.callerId : null;
+    if (!peer || c.state !== 'active') throw new AppError('FORBIDDEN', 'غير مصرّح', 403);
+    if (!signal || !['offer', 'answer', 'ice'].includes(signal.type) || JSON.stringify(signal.data ?? null).length > SIGNAL_BYTES) throw new AppError('BAD_INPUT', 'إشارة غير صالحة');
+    if (++c.signals > SIGNAL_LIMIT) throw new AppError('RATE_LIMIT', 'إشارات كثيرة', 429);
+    toUsers([peer], { event: 'signal', callId: c.id, signal: { type: signal.type, data: signal.data ?? null } });
+    return { ok: true };
+  };
+  core.callEnd = async (user, id) => {
+    const c = calls.get(String(id)); if (!c) return { ok: true }; // already over: ending twice is harmless
+    const inCall = user.id === c.callerId || user.id === c.answeredBy || (c.state === 'ringing' && c.calleeIds.includes(user.id));
+    if (!inCall) throw new AppError('FORBIDDEN', 'غير مصرّح', 403);
+    if (c.state === 'ringing') await finish(c, user.id === c.callerId ? 'missed' : 'declined'); // caller hung up before an answer
+    else await finish(c, 'answered');
+    return { ok: true };
+  };
+  // ICE (STUN / TURN) servers for the phones. TURN relays the encrypted media when two phones cannot connect directly.
+  let iceCache = { at: 0, value: null };
+  core.iceServers = async () => {
+    if (iceCache.value && Date.now() - iceCache.at < 6 * 3600 * 1000) return iceCache.value;
+    const env = opts.env || process.env; let value = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }], turn: false };
+    try {
+      const f = opts.fetch || fetch;
+      if (env.CF_TURN_KEY_ID && env.CF_TURN_API_TOKEN) {
+        const r = await f(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`, { method: 'POST', headers: { Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 86400 }), signal: AbortSignal.timeout(8000) });
+        if (r.ok) value = { iceServers: (await r.json()).iceServers, turn: true };
+      } else if (env.METERED_APP && env.METERED_API_KEY) {
+        const r = await f(`https://${encodeURIComponent(env.METERED_APP)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(env.METERED_API_KEY)}`, { signal: AbortSignal.timeout(8000) });
+        if (r.ok) value = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }, ...(await r.json())], turn: true };
+      } else if (env.TURN_URLS && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
+        value = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }, { urls: env.TURN_URLS.split(',').map((x) => x.trim()), username: env.TURN_USERNAME, credential: env.TURN_CREDENTIAL }], turn: true };
+      }
+    } catch (e) { console.error('TURN lookup failed:', e.message); }
+    iceCache = { at: value.turn ? Date.now() : Date.now() - 5 * 3600 * 1000, value }; // retry a failed lookup after an hour
+    return value;
+  };
+
   // ---------- admin queries ----------
   core.dashboard = async () => {
     const by = Object.fromEntries((await db.query('SELECT current_status s, COUNT(*)::int c FROM parcels WHERE NOT removed GROUP BY current_status')).map((r) => [r.s, r.c]));

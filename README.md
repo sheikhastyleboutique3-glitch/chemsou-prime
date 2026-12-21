@@ -72,6 +72,13 @@ Android app only. After a password login the user can turn it on («حسابي»
 
 At login the app also shows a window when a newer APK exists («تحديث الآن» / «لاحقاً»); the choice for later logins (ask / once a day / automatic / never) is in «حسابي».
 
+## Chat and voice / video calls
+- Admin <-> each distributor only (text chat; messages are never edited or deleted). Calls are logged in the conversation.
+- Calls use WebRTC over the internet (no phone credit). The server only relays small signalling messages; audio/video goes phone to phone.
+- For reliable calls on mobile networks set a free TURN service in Render env vars: `CF_TURN_KEY_ID` + `CF_TURN_API_TOKEN` (Cloudflare Realtime TURN) or `METERED_APP` + `METERED_API_KEY`. Without it only STUN is used and some networks fail. Admin > Settings > Calls shows the state.
+- Ringing works while the app is open or in the background; a fully closed app needs push notifications (not included).
+- Android needs the microphone permission (APK #14 or newer).
+
 ## Status model
 
 | Status | Meaning | Physical custody |
@@ -116,6 +123,7 @@ CHROME_PATH=… node test/e2e/e2e-hw.js          # 33 checks: Bluetooth scanners
 CHROME_PATH=… node test/e2e/e2e-flow.js        # 22 checks: sessions/Z report, intake-first, direct mode, filters, phone width
 CHROME_PATH=… node test/e2e/e2e-edit.js        # 22 checks: delete/restore/edit operations, distributors, sessions
 CHROME_PATH=… node test/e2e/e2e-nav.js         # 12 checks: back button, back key closes dialogs/camera
+CHROME_PATH=… node test/e2e/e2e-chat.js        # 30 checks: chat live delivery/unread/ticks/privacy, real WebRTC audio+video calls (fake devices), decline/missed/busy, call log
 CHROME_PATH=… node test/e2e/e2e-quick.js       # 52 checks: quick unlock (profile and admin settings), saved-session offer, old app shells, 3 strikes, relock, update window (with motion) and preferences
 CHROME_PATH=… node test/e2e/e2e-export.js      # 13 checks: CSV/PDF downloads, PDF structure, Android share path
 CHROME_PATH=… node test/e2e/e2e-counters.js    # 9 checks: every home / Z-report number opens a list of exactly the parcels it counts
