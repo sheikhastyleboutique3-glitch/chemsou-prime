@@ -78,9 +78,13 @@ jobs:
           if [ -n "$GSJ" ]; then
             printf '%s' "$GSJ" > android/app/google-services.json
             echo "Firebase enabled (google-services.json from repository secret)"
+          elif [ -f firebase/google-services.json ]; then
+            cp firebase/google-services.json android/app/google-services.json
+            echo "Firebase enabled (android-app/firebase/google-services.json)"
           else
-            echo "No GOOGLE_SERVICES_JSON secret: building without push (everything else works)"
+            echo "No Firebase file: building without push (everything else works)"
           fi
+          if [ -f android/app/google-services.json ]; then grep -Eq '"package_name"[[:space:]]*:[[:space:]]*"com\.chemsouprime\.app"' android/app/google-services.json || { echo "google-services.json is for a different package name"; exit 1; }; fi
 
       - name: Select signing key
         env:
