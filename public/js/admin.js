@@ -1,5 +1,5 @@
 import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmAction, debounce, beep } from './util.js';
-import { get, post, patch, put, NetError } from './api.js';
+import { get, post, patch, put, NetError, SCAN_TIMEOUT } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner, sessionsListView, MOVE_TYPE } from './session.js';
@@ -12,6 +12,7 @@ import { quickCard } from './quick.js';
 import { callsCard, startCall } from './rtc.js';
 import { icon } from './icons.js';
 import { barcodeButton } from './labels.js';
+import { scanGuard } from './scanq.js';
 import { pushCard } from './push.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -134,16 +135,16 @@ export async function assignView(root) {
   const paintChips = () => clear(chipBox).append(...active.map((d) => h('button', { class: `chip ${d.id === selected ? 'on' : ''}`, onClick: () => { selected = d.id; sessionStorage.setItem('cp_assign_dist', d.id); paintChips(); paintCounters(); } }, d.name)));
   const needDist = () => { if (!selected) { toast('اختر الموزع أولاً', 'warn'); return false; } return true; };
 
-  async function assignOne(code) {
+  const assignOne = scanGuard(async (code) => {
     S.scanned++;
     try {
-      const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: [code], direct: direct() });
+      const r = await post('/api/admin/assign', { distributorId: selected, trackingNumbers: [code], direct: direct() }, { timeout: SCAN_TIMEOUT() });
       const it = r.results[0]; S.log.unshift(it);
       let kind = 'err', msg = it.message || '';
       if (it.result === 'ASSIGNED') { S.assigned++; kind = 'ok'; msg = it.newlyRegistered ? `أُدخل وأُسند مباشرة إلى ${distName()}` : `أُسند إلى ${distName()}`; } else if (it.result === 'DUPLICATE') { S.duplicates++; kind = 'dup'; msg = it.message || 'مكرر'; } else S.errors++;
       paintCounters(); paintLog(); return { kind, message: msg };
     } catch (e) { S.errors++; S.log.unshift({ tracking: code, result: 'ERROR', message: errMsg(e) }); paintCounters(); paintLog(); return { kind: 'err', message: errMsg(e) }; }
-  }
+  });
 
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const paste = h('textarea', { class: 'input mono', rows: '5', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (كل رقم في سطر أو مفصولة بمسافة/فاصلة)' });
@@ -163,7 +164,7 @@ export async function assignView(root) {
   const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
   root.append(h('h2', null, 'توزيع الطرود'), banner, modeBox, h('h3', null, '1. اختر الموزع'), chipBox, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { if (!needDist()) return; await openScanner({ title: `إسناد إلى ${distName()}`, continuous: true, extra: mkCounters(), onCode: assignOne }); paintCounters(); toast(`انتهت الجلسة: أُسند ${S.assigned} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!needDist() || !v) return; const r = await assignOne(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!needDist() || !v) return; manual.value = ''; const r = await assignOne(v); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إسناد')),
     h('h3', null, 'لصق قائمة'), paste,
     h('div', { class: 'row gap wrap' },
       h('button', { class: 'btn', onClick: async () => { if (!needDist()) return; const list = parsePaste(); if (!list.length) return;
@@ -216,7 +217,7 @@ export async function receiverView(root) {
   };
   async function receive(it, confirmed) {
     try {
-      const r = await post('/api/admin/receive/commit', { items: [{ tracking: it.tracking, confirmed, note: noteIn.value, expectedDistributorId: it.expectedDistributorId }] });
+      const r = await post('/api/admin/receive/commit', { items: [{ tracking: it.tracking, confirmed, note: noteIn.value, expectedDistributorId: it.expectedDistributorId }] }, { timeout: SCAN_TIMEOUT() });
       const res = r.results[0];
       if (res.result !== 'RECEIVED') return { kind: 'err', message: res.message || res.result };
       review = review.filter((x) => x.tracking !== it.tracking);
@@ -239,18 +240,18 @@ export async function receiverView(root) {
     if (!last || last.type !== 'RECEIVED_AT_WAREHOUSE') return toast('لا يمكن التراجع: تغيّرت حالة الطرد بعد الاستلام', 'err');
     await deleteOp(last, it.tracking, () => { done = done.filter((x) => x.tracking !== it.tracking); save(); paint(); });
   }
-  async function onCode(code) {
+  const onCode = scanGuard(async (code) => {
     if (done.some((i) => i.tracking.toUpperCase() === code.toUpperCase())) return { kind: 'dup', message: 'استُلم مسبقاً' };
     const inReview = review.find((i) => i.tracking.toUpperCase() === code.toUpperCase());
-    if (inReview) return (await askReceive(inReview)) || { kind: 'dup', message: 'في قائمة المراجعة — اضغط «✔ استلام» فيها' };
+    if (inReview) return (await askReceive(inReview)) || { kind: 'dup', message: 'في قائمة المراجعة — اضغط «✔ استلام» فيها', again: true };
     try {
-      const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined });
+      const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined }, { timeout: SCAN_TIMEOUT() });
       if (!r.ok) return { kind: r.code === 'ALREADY_RECEIVED' ? 'dup' : 'err', message: r.message };
       const it = { tracking: r.tracking, distributorName: r.distributorName, previousStatus: r.previousStatus, warnings: r.warnings, expectedDistributorId: expected ? +expected : null };
       if (r.requiresConfirm) { review.unshift(it); save(); paint(); return (await askReceive(it)) || { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')} — اضغط «✔ استلام» في قائمة المراجعة` }; }
       return receive(it, false);
     } catch (e) { return { kind: 'err', message: errMsg(e) }; }
-  }
+  });
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const banner = await sessionBanner({ compact: true, onChange: () => location.reload() });
   root.append(h('h2', null, 'RECEIVER – استلام المرتجعات'), banner,
@@ -259,7 +260,7 @@ export async function receiverView(root) {
     h('select', { class: 'input', onChange: (e) => { expected = e.target.value; } }, h('option', { value: '' }, 'أي موزع'), distributors.map((d) => h('option', { value: d.id }, d.name))),
     noteIn, mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'RECEIVER', continuous: true, extra: mkCounters(), onCode }); paint(); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; const r = await onCode(v); beep(r.kind); toast(`${v}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'استلام')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); const v = toLatinTracking(manual.value).trim(); if (!v) return; manual.value = ''; const r = await onCode(v); beep(r.kind); toast(`${v}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'warn', 4000); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'استلام')),
     reviewBox, h('h3', null, 'استُلم الآن'), doneBox);
   paint();
   const release = pushScanHandler(async (raw) => { const r = await onCode(toLatinTracking(raw)); beep(r.kind); toast(`${raw}: ${r.message}`, r.kind === 'ok' ? 'ok' : r.kind === 'dup' ? 'warn' : 'err', 3000); });

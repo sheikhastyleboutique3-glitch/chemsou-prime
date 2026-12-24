@@ -1,5 +1,6 @@
 import { h, clear, toast, beep } from './util.js';
-import { post, NetError } from './api.js';
+import { post, NetError, SCAN_TIMEOUT } from './api.js';
+import { scanGuard } from './scanq.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner } from './session.js';
@@ -15,10 +16,11 @@ export async function stockinView(root) {
     counters.forEach((el) => clear(el).append(h('strong', null, 'إدخال للمستودع'), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُدخل', S.added, 'good'), stat('موجود مسبقاً', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))));
     clear(logBox).append(...S.log.slice(0, 300).map((r) => h('div', { class: `list-item r-${r.result === 'REGISTERED' ? 'ASSIGNED' : r.result}` }, h('span', { class: 'mono' }, r.tracking), h('span', { class: 'muted small' }, r.message || (r.result === 'REGISTERED' ? 'أُدخل للمستودع' : r.result)))));
   };
-  async function addOne(raw) {
-    const code = toLatinTracking(raw).trim(); S.scanned++;
+  const addOne = (raw) => addGuarded(toLatinTracking(raw).trim());
+  const addGuarded = scanGuard(async (code) => {
+    S.scanned++;
     try {
-      const r = await post('/api/admin/parcels/register', { trackingNumbers: [code] });
+      const r = await post('/api/admin/parcels/register', { trackingNumbers: [code] }, { timeout: SCAN_TIMEOUT() });
       const it = r.results[0]; S.log.unshift(it);
       if (it.result === 'REGISTERED') { S.added++; paint(); return { kind: 'ok', message: 'أُدخل للمستودع' }; }
       if (it.result === 'DUPLICATE') { S.duplicates++; paint(); return { kind: 'dup', message: it.message || 'موجود مسبقاً' }; }
@@ -27,7 +29,7 @@ export async function stockinView(root) {
       S.errors++; const message = e instanceof NetError ? 'لا يوجد اتصال — لم يُسجَّل' : e.message;
       S.log.unshift({ tracking: code, result: 'ERROR', message }); paint(); return { kind: 'err', message };
     }
-  }
+  });
   const manual = h('input', { class: 'input mono', placeholder: 'رقم التتبع', dir: 'ltr', autocomplete: 'off' });
   const paste = h('textarea', { class: 'input mono', rows: '4', dir: 'ltr', placeholder: 'ألصق عدة أرقام تتبع (سطر لكل رقم)' });
   const bannerBox = h('div');
@@ -36,7 +38,7 @@ export async function stockinView(root) {
     h('div', { class: 'notice' }, 'الخطوة الأولى: امسح كل طرد يصل إلى المستودع. بعدها يمكن توزيعه على الموزعين.'),
     mkCounters(),
     h('button', { class: 'btn big primary', onClick: async () => { await openScanner({ title: 'إدخال للمستودع', continuous: true, extra: mkCounters(), onCode: addOne }); paint(); toast(`انتهت الجلسة: أُدخل ${S.added} طرد`, 'ok'); } }, '📷 مسح متواصل بالكاميرا'),
-    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!manual.value.trim()) return; const r = await addOne(manual.value); beep(r.kind); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إدخال')),
+    h('form', { class: 'row gap', onSubmit: async (e) => { e.preventDefault(); if (!manual.value.trim()) return; const v = manual.value; manual.value = ''; const r = await addOne(v); beep(r.kind); toast(r.message, r.kind === 'ok' ? 'ok' : 'warn'); manual.value = ''; manual.focus(); } }, manual, h('button', { class: 'btn primary' }, 'إدخال')),
     h('h3', null, 'لصق قائمة'), paste,
     h('button', { class: 'btn', onClick: async () => {
       const list = toLatinTracking(paste.value).split(/[\s,;]+/).filter(Boolean); if (!list.length) return;

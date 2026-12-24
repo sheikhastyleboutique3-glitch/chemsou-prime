@@ -117,7 +117,7 @@ html[data-theme="dark"] .notice.warn { background: #3b2e0a; color: #fde68a; } ht
 #scan-region { width: 100%; } #scan-region video { width: 100% !important; max-height: 55vh; object-fit: cover; }
 .scan-guide { position: absolute; inset: 22% 8%; border: 3px solid rgba(20, 184, 166, .9); border-radius: 14px; pointer-events: none; box-shadow: 0 0 0 9999px rgba(0,0,0,.25); }
 .scan-flash { position: absolute; inset-inline: 10px; bottom: 10px; padding: 12px; border-radius: 12px; font-weight: 700; text-align: center; white-space: pre-line; opacity: 0; transition: opacity .15s; pointer-events: none; font-size: 1.05rem; }
-.scan-flash.show { opacity: 1; } .scan-flash.ok { background: #16a34a; } .scan-flash.dup { background: #d97706; } .scan-flash.err { background: #dc2626; }
+.scan-flash.show { opacity: 1; } .scan-flash.ok { background: #16a34a; } .scan-flash.dup { background: #d97706; } .scan-flash.err { background: #dc2626; } .scan-flash.wait { background: #334155; }
 .scan-error { background: #7f1d1d; padding: 14px; margin: 10px; border-radius: 12px; }
 .scanner-overlay .btn { background: #1f2937; color: #fff; border-color: #374151; } .scanner-overlay .btn.primary { background: var(--primary); color: var(--primary-t); }
 .scanner-overlay .counters { background: #111; border-color: #333; color: #fff; margin: 8px 10px; } .scanner-overlay .stat { background: #1a1a1a; border-color: #333; } .scanner-overlay .stat .lbl { color: #aaa; }

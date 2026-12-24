@@ -121,18 +121,42 @@ export async function confirmAction(title, text, { okLabel = 'تأكيد', dange
 export const confirmBox = async (title, text, okLabel = 'تأكيد') => (await modal(title, h('p', null, text), [{ label: okLabel, value: 'ok', cls: 'confirm-ok primary' }, { label: 'إلغاء', value: null, cls: 'confirm-cancel' }], { cls: 'confirm-sheet' })) === 'ok';
 
 // ---- feedback: sound + vibration ----
-let audio;
+// One AudioContext for the app. Phones suspend it (screen off, app in background, no touch yet); sounds scheduled while
+// it is suspended would all play later at once. So: unlock it on the first touch / key, resume it when the app comes back,
+// and DROP a sound that cannot start within 0.3 s instead of playing it late.
+let audio = null;
+const AC = () => window.AudioContext || window.webkitAudioContext;
+function audioCtx() {
+  try { if (!audio || audio.state === 'closed') audio = new (AC())(); } catch { audio = null; }
+  if (audio && audio.state !== 'running') audio.resume?.().catch(() => {});
+  return audio;
+}
+const unlock = () => { const a = audioCtx(); if (!a) return; try { const b = a.createBuffer(1, 1, 22050); const s = a.createBufferSource(); s.buffer = b; s.connect(a.destination); s.start(0); } catch { /* ignore */ } };
+for (const ev of ['pointerdown', 'touchstart', 'keydown']) window.addEventListener(ev, unlock, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && audio) audioCtx(); });
+const TONES = { ok: [[880, 0.09]], dup: [[520, 0.07], [520, 0.07]], err: [[220, 0.16], [180, 0.18]], tick: [[1400, 0.025]] };
+const VIB = { ok: 60, dup: [40, 40, 40], err: [200, 80, 200], tick: 15 };
+function play(a, seq) {
+  let t = a.currentTime + 0.005;
+  for (const [f, d] of seq) {
+    const o = a.createOscillator(); const g = a.createGain();
+    o.frequency.value = f; o.type = 'square';
+    g.gain.setValueAtTime(0.08, t); g.gain.setValueAtTime(0.08, t + d - 0.01); g.gain.linearRampToValueAtTime(0, t + d);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + d + 0.01); t += d + 0.05;
+  }
+}
+/** kind: 'ok' | 'dup' | 'err' | 'tick' (scan received, waiting for the server). */
+export const _audio = () => audio; // tests only
 export function beep(kind = 'ok') {
+  const seq = TONES[kind] || TONES.err; const at = Date.now();
+  const log = (played) => { if (window.__cpBeeps) window.__cpBeeps.push({ kind, played }); };
   try {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    const seq = kind === 'ok' ? [[880, 0.09]] : kind === 'dup' ? [[520, 0.08], [520, 0.08]] : [[220, 0.18], [180, 0.2]];
-    let t = audio.currentTime;
-    for (const [f, d] of seq) {
-      const o = audio.createOscillator(); const g = audio.createGain();
-      o.frequency.value = f; o.type = 'square'; g.gain.value = 0.08; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + d); t += d + 0.05;
-    }
-  } catch { /* audio unavailable */ }
-  try { navigator.vibrate?.(kind === 'ok' ? 60 : kind === 'dup' ? [40, 40, 40] : [200, 80, 200]); } catch { /* ignore */ }
+    const a = audioCtx();
+    if (!a) log(false);
+    else if (a.state === 'running') { play(a, seq); log(true); }
+    else a.resume().then(() => { if (Date.now() - at <= 300 && a.state === 'running') { play(a, seq); log(true); } else log(false); }).catch(() => log(false));
+  } catch { log(false); }
+  try { navigator.vibrate?.(VIB[kind] ?? VIB.err); } catch { /* ignore */ }
 }
 
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };

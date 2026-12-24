@@ -2,15 +2,18 @@ import { state } from './util.js';
 
 export class ApiError extends Error { constructor(status, code, message, data) { super(message); this.status = status; this.code = code; this.data = data; } }
 export class NetError extends Error { constructor() { super('لا يوجد اتصال بالخادم'); } }
+/** No answer in time (very slow connection). The server MAY have done it: rescanning shows the real state. */
+export class SlowError extends Error { constructor() { super('الاتصال بطيء جداً: لم يصل الرد. أعد المسح للتأكد'); } }
 
 let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
 
-export async function api(method, url, body) {
-  let res;
+export async function api(method, url, body, { timeout = 0 } = {}) {
+  let res; const ac = timeout ? new AbortController() : null; const timer = ac && setTimeout(() => ac.abort(), timeout);
   try {
-    res = await fetch(url, { method, credentials: 'same-origin', headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
-  } catch { setOnline(false); throw new NetError(); }
+    res = await fetch(url, { method, credentials: 'same-origin', headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined, signal: ac?.signal });
+  } catch { clearTimeout(timer); if (ac?.signal.aborted) throw new SlowError(); setOnline(false); throw new NetError(); }
+  clearTimeout(timer);
   setOnline(true);
   const text = await res.text();
   let data = null; try { data = text ? JSON.parse(text) : null; } catch { /* non-json */ }
@@ -21,8 +24,10 @@ export async function api(method, url, body) {
   }
   return data;
 }
-export const get = (u) => api('GET', u);
-export const post = (u, b = {}) => api('POST', u, b);
+export const get = (u, o) => api('GET', u, undefined, o);
+export const post = (u, b = {}, o) => api('POST', u, b, o);
+/** Time limit for one scan request (a scan must answer quickly or say so). */
+export const SCAN_TIMEOUT = () => +localStorage.getItem('cp_scan_timeout_ms') || 20000;
 export const patch = (u, b = {}) => api('PATCH', u, b);
 export const put = (u, b = {}) => api('PUT', u, b);
 

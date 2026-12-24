@@ -45,17 +45,18 @@ export function openScanner({ title = 'سكان الباركود', continuous = 
 
     function showFlash(kind, message) {
       flash.className = `scan-flash show ${kind}`; flash.textContent = message;
-      clearTimeout(showFlash.t); showFlash.t = setTimeout(() => { flash.className = 'scan-flash'; }, kind === 'ok' ? 1100 : 2200);
+      clearTimeout(showFlash.t); showFlash.t = setTimeout(() => { flash.className = 'scan-flash'; }, kind === 'ok' ? 1100 : kind === 'wait' ? 25000 : 2200);
     }
 
     async function handle(code, fromManual = false) {
-      if (busy || closed) return;
+      if (closed || (busy && !continuous)) return; // continuous: other codes are sent in parallel (onCode guards repeats)
       const now = Date.now();
       if (!fromManual) { // duplicate-scan protection: same code in view is ignored until it leaves the frame for 3s
         const last = seen.get(code); seen.set(code, now);
         if (last && now - last < 3000) return;
       }
       busy = true;
+      showFlash('wait', `${code}\nجارٍ الإرسال…`);
       try {
         const r = await onCode(code);
         beep(r.kind); showFlash(r.kind, `${code}\n${r.message}`);
