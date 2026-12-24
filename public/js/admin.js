@@ -202,13 +202,13 @@ export async function receiverView(root) {
   const noteIn = h('input', { class: 'input', placeholder: 'ملاحظة (اختياري) للطرود الممسوحة الآن', dir: 'auto', maxlength: '300' });
   const paint = () => {
     const by = {}; done.forEach((i) => { by[i.distributorName || '—'] = (by[i.distributorName || '—'] || 0) + 1; });
-    counters.forEach((el) => clear(el).append(h('strong', null, 'RECEIVER'), h('div', { class: 'grid4' }, stat('استُلم', done.length, 'good'), stat('بحاجة مراجعة', review.length, review.length ? 'bad' : '')),
+    counters.forEach((el) => clear(el).append(h('strong', null, 'RECEIVER'), h('div', { class: 'grid4' }, stat('استُلم', done.length, 'good'), Object.assign(stat('بحاجة مراجعة', review.length, review.length ? 'bad' : ''), { onclick: () => { document.querySelector('.scanner-overlay') ? null : reviewBox.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, style: review.length ? 'cursor:pointer' : '' })),
       h('div', { class: 'muted' }, Object.entries(by).map(([n, c]) => `${n}: ${c}`).join(' · ') || 'لم يُستلم أي طرد بعد')));
     clear(reviewBox).append(review.length ? [h('h3', null, `بحاجة مراجعة (${review.length})`), h('div', { class: 'list' }, review.map((it) => h('div', { class: 'list-item col review' },
       h('div', { class: 'row between' }, mono(it.tracking), h('span', null, it.distributorName || '—'), statusBadge(it.previousStatus)),
       it.warnings.map((w) => h('div', { class: 'warn-line' }, '⚠ ', w)),
       h('div', { class: 'row gap' },
-        h('button', { class: 'btn small good', onClick: () => receive(it, true) }, '✔ استلام'),
+        h('button', { class: 'btn small good', onClick: async () => { const r = await receive(it, true); beep(r.kind); toast(`${it.tracking}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'err', 5000); } }, '✔ استلام'),
         h('button', { class: 'btn small', onClick: () => { review = review.filter((x) => x.tracking !== it.tracking); save(); paint(); } }, '✕ إزالة')))))] : null);
     clear(doneBox).append(...done.slice(0, 300).map((it) => h('div', { class: 'list-item r-ASSIGNED' }, mono(it.tracking), h('span', { class: 'small' }, it.distributorName || '—'), h('span', { class: 'muted small' }, fmt(it.at)),
       h('button', { class: 'btn small', title: 'تراجع عن الاستلام', onClick: () => undo(it) }, '↩'))));
@@ -223,6 +223,15 @@ export async function receiverView(root) {
       return { kind: 'ok', message: `${it.distributorName || ''} · استُلم في المستودع` };
     } catch (e) { return { kind: 'err', message: errMsg(e) }; }
   }
+  // Unusual parcel (unaccounted / other distributor): one explicit tap to receive it. Inside the camera scanner it waits in
+  // the review list instead, so continuous scanning is not interrupted.
+  async function askReceive(it) {
+    if (document.querySelector('.scanner-overlay')) return null;
+    const v = await modal('استلام طرد يحتاج مراجعة', h('div', null, h('div', { class: 'mono big-tn' }, it.tracking), h('div', null, 'الموزع: ', h('strong', null, it.distributorName || '—'), ' · ', statusBadge(it.previousStatus)),
+      it.warnings.map((w) => h('div', { class: 'warn-line' }, '⚠ ', w)), h('p', { class: 'muted' }, 'هل الطرد بين يديك الآن؟ استلامه يُرجعه إلى المستودع.')),
+    [{ label: '✔ استلام في المستودع', value: 'ok', cls: 'primary' }, { label: 'لاحقاً', value: null }]);
+    return v === 'ok' ? receive(it, true) : null;
+  }
   async function undo(it) {
     const d = await get(`/api/admin/parcels/${encodeURIComponent(it.tracking)}`);
     const last = d.history.find((e) => e.id === d.deletableId);
@@ -231,12 +240,13 @@ export async function receiverView(root) {
   }
   async function onCode(code) {
     if (done.some((i) => i.tracking.toUpperCase() === code.toUpperCase())) return { kind: 'dup', message: 'استُلم مسبقاً' };
-    if (review.some((i) => i.tracking.toUpperCase() === code.toUpperCase())) return { kind: 'dup', message: 'في قائمة المراجعة' };
+    const inReview = review.find((i) => i.tracking.toUpperCase() === code.toUpperCase());
+    if (inReview) return (await askReceive(inReview)) || { kind: 'dup', message: 'في قائمة المراجعة — اضغط «✔ استلام» فيها' };
     try {
       const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined });
       if (!r.ok) return { kind: r.code === 'ALREADY_RECEIVED' ? 'dup' : 'err', message: r.message };
       const it = { tracking: r.tracking, distributorName: r.distributorName, previousStatus: r.previousStatus, warnings: r.warnings, expectedDistributorId: expected ? +expected : null };
-      if (r.requiresConfirm) { review.unshift(it); save(); paint(); return { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')}` }; }
+      if (r.requiresConfirm) { review.unshift(it); save(); paint(); return (await askReceive(it)) || { kind: 'err', message: `يحتاج مراجعة: ${r.warnings.join(' | ')} — اضغط «✔ استلام» في قائمة المراجعة` }; }
       return receive(it, false);
     } catch (e) { return { kind: 'err', message: errMsg(e) }; }
   }

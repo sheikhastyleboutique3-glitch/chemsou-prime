@@ -82,6 +82,8 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
     // expected distributor = هشام, but the parcel is أيوب's -> review list, then «استلام»
     await page.selectOption('select.input', { label: 'هشام' });
     await hidScan(page, '000000000071');
+    await page.waitForSelector('.overlay:has-text("استلام طرد يحتاج مراجعة")', { timeout: 5000 });
+    await page.click('.overlay button:has-text("لاحقاً")'); await sleep(400); // choose "later": it waits in the review list
     check('parcel of another distributor than expected waits for review (not received yet)', (await page.locator('.list-item.review:has-text("000000000071")').count()) === 1 && (await api('GET', '/api/admin/parcels/000000000071')).status === 'ASSIGNED');
     await page.click('.list-item.review button:has-text("استلام")'); await sleep(1000);
     check('«استلام» on the reviewed parcel receives it', (await api('GET', '/api/admin/parcels/000000000071')).status === 'RETURNED_TO_WAREHOUSE');
