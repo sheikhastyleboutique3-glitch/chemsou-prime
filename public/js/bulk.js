@@ -23,14 +23,14 @@ export function setBulkMode(on) { bulk.on = on; if (!on) bulk.sel.clear(); chang
 
 /** Add one tracking number to the selection after checking it on the server (or the offline cache). */
 export async function addToSelection(raw) {
-  const tn = toLatinTracking(raw).trim();
+  let tn = toLatinTracking(raw).trim();
   if (!tn) return { kind: 'err', message: 'رقم فارغ' };
-  if (bulk.sel.has(tn)) return { kind: 'dup', message: 'محدد مسبقاً' };
-  if (queued().some((q) => q.tracking === tn)) return { kind: 'err', message: 'عليه عملية بانتظار المزامنة' };
+  if ([...bulk.sel.keys()].some((k) => k.toUpperCase() === tn.toUpperCase())) return { kind: 'dup', message: 'محدد مسبقاً' };
+  if (queued().some((q) => q.tracking.toUpperCase() === tn.toUpperCase())) return { kind: 'err', message: 'عليه عملية بانتظار المزامنة' };
   let status;
-  try { status = (await get(`/api/my/parcels/${encodeURIComponent(tn)}`)).status; }
+  try { const r = await get(`/api/my/parcels/${encodeURIComponent(tn)}`); status = r.status; tn = r.tracking || tn; } // keep the spelling stored on the server
   catch (e) {
-    if (e instanceof NetError) { status = cachedParcels().find((p) => p.tracking === tn)?.status; if (!status) return { kind: 'err', message: 'لا يوجد اتصال ولا يمكن التحقق من هذا الطرد' }; }
+    if (e instanceof NetError) { status = cachedParcels().find((p) => p.tracking.toUpperCase() === tn.toUpperCase())?.status; if (!status) return { kind: 'err', message: 'لا يوجد اتصال ولا يمكن التحقق من هذا الطرد' }; }
     else if (e instanceof ApiError && e.code === 'NOT_YOURS') return { kind: 'err', message: 'هذا الطرد غير مسند إليك' };
     else if (e instanceof ApiError && e.code === 'UNKNOWN_TRACKING') return { kind: 'err', message: 'رقم تتبع غير معروف' };
     else return { kind: 'err', message: e.message };

@@ -230,8 +230,8 @@ export async function receiverView(root) {
     await deleteOp(last, it.tracking, () => { done = done.filter((x) => x.tracking !== it.tracking); save(); paint(); });
   }
   async function onCode(code) {
-    if (done.some((i) => i.tracking === code)) return { kind: 'dup', message: 'استُلم مسبقاً' };
-    if (review.some((i) => i.tracking === code)) return { kind: 'dup', message: 'في قائمة المراجعة' };
+    if (done.some((i) => i.tracking.toUpperCase() === code.toUpperCase())) return { kind: 'dup', message: 'استُلم مسبقاً' };
+    if (review.some((i) => i.tracking.toUpperCase() === code.toUpperCase())) return { kind: 'dup', message: 'في قائمة المراجعة' };
     try {
       const r = await post('/api/admin/receive/check', { tracking: code, expectedDistributorId: expected || undefined });
       if (!r.ok) return { kind: r.code === 'ALREADY_RECEIVED' ? 'dup' : 'err', message: r.message };

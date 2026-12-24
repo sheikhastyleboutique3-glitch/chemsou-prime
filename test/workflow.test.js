@@ -781,3 +781,21 @@ test('push (Firebase): tokens, per-event choices, call ringing channel, missed/c
   await w2.core.pushRegister(w2.admin, T('a2'), {}); await w2.core.chatSend(w2.dist.hisham.user, null, 'hi'); await settle();
   assert.equal(w2.core.pushEnabled(), false);
 });
+
+test('capital / small letters: same parcel whichever case is scanned; stored spelling kept; no case duplicates', async () => {
+  const { core, admin, dist } = await makeWorld();
+  await core.registerParcels(admin, ['CP00AB9DZ']);
+  // registering again in small letters is a duplicate, not a second parcel
+  let r = await core.registerParcels(admin, ['cp00ab9dz']);
+  assert.equal(r.registered, 0); assert.equal(r.duplicates, 1);
+  r = await core.registerParcels(admin, ['XY1abc', 'xy1ABC']); assert.equal(r.registered, 1); assert.equal(r.duplicates, 1);
+  assert.equal((await core.db.one("SELECT COUNT(*)::int n FROM parcels WHERE upper(tracking_number)='CP00AB9DZ'")).n, 1);
+  // assign / look up / act in any case
+  r = await core.assign(admin, dist.hisham.id, ['cp00Ab9dz']); assert.equal(r.assigned, 1);
+  assert.equal((await core.parcelDetail('cp00ab9dz')).tracking, 'CP00AB9DZ', 'the printed spelling is what is shown');
+  const d = await core.distributorLookup(dist.hisham.user, 'Cp00aB9dZ'); assert.equal(d.status, 'ASSIGNED');
+  await core.distributorAction(dist.hisham.user, 'cp00ab9dz', 'DELIVERED', null, { opKey: 'k-case-1' });
+  assert.equal((await core.parcelDetail('CP00AB9DZ')).status, 'DELIVERED');
+  // the database itself refuses a second spelling
+  await assert.rejects(() => core.db.query("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ('cp00ab9dz','IN_WAREHOUSE','WAREHOUSE','x','x')"));
+});

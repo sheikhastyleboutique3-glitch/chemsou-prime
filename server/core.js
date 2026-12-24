@@ -309,7 +309,8 @@ async function createCore(opts = {}) {
   // Parcels whose every operation was deleted are "removed": invisible to operations until taken in again.
   const getParcel = async (c, tn, lock = false, includeRemoved = false) => {
     if (!tn) return null;
-    const p = await c.one(`SELECT * FROM parcels WHERE tracking_number=$1${lock ? ' FOR UPDATE' : ''}`, [tn]);
+    // Capital and small letters are the same parcel (scanners / keyboards send either). An exact match wins if both exist.
+    const p = await c.one(`SELECT * FROM parcels WHERE upper(tracking_number)=upper($1) ORDER BY (tracking_number=$1) DESC, id LIMIT 1${lock ? ' FOR UPDATE' : ''}`, [tn]);
     return p && (!p.removed || includeRemoved) ? p : null;
   };
   async function addEvent(c, { parcel, type, prev, next, by, distId, assignmentId, note, opKey, clientTime }) {
@@ -324,8 +325,10 @@ async function createCore(opts = {}) {
   // Returns the new (locked) row, or null if another transaction registered it first.
   async function registerOne(c, adminId, tn) {
     const t = nowIso();
-    let row = await c.one("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ($1,'IN_WAREHOUSE','WAREHOUSE',$2,$2) ON CONFLICT (tracking_number) DO NOTHING RETURNING *", [tn, t]);
-    if (!row) row = await c.one('UPDATE parcels SET removed=FALSE, updated_at=$2 WHERE tracking_number=$1 AND removed RETURNING *', [tn, t]); // taken in again after deletion
+    const ex = await getParcel(c, tn, true, true); // same number in other letter case = same parcel
+    let row = null;
+    if (!ex) row = await c.one("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ($1,'IN_WAREHOUSE','WAREHOUSE',$2,$2) ON CONFLICT DO NOTHING RETURNING *", [tn, t]);
+    else if (ex.removed) row = await c.one('UPDATE parcels SET removed=FALSE, updated_at=$2 WHERE id=$1 AND removed RETURNING *', [ex.id, t]); // taken in again after deletion
     if (row) await addEvent(c, { parcel: row.id, type: 'REGISTERED', prev: null, next: 'IN_WAREHOUSE', by: adminId });
     return row;
   }
@@ -526,8 +529,8 @@ async function createCore(opts = {}) {
     for (const raw of list) {
       const tn = normalizeTracking(raw);
       if (!tn) { out.invalid++; out.results.push({ tracking: String(raw), result: 'INVALID' }); continue; }
-      if (seen.has(tn)) { out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE' }); continue; }
-      seen.add(tn);
+      if (seen.has(tn.toUpperCase())) { out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE' }); continue; }
+      seen.add(tn.toUpperCase());
       if (await registerOne(c, admin.id, tn)) { out.registered++; out.results.push({ tracking: tn, result: 'REGISTERED' }); }
       else {
         const ex = await getParcel(c, tn); const dn = await distName(c, ex.current_distributor_id);
@@ -551,8 +554,8 @@ async function createCore(opts = {}) {
       out.scanned++;
       const tn = normalizeTracking(raw);
       if (!tn) { out.errors++; push(String(raw), 'INVALID', { message: 'رقم تتبع غير صالح' }); continue; }
-      if (seen.has(tn)) { out.duplicates++; push(tn, 'DUPLICATE', { message: 'مكرر في نفس الجلسة' }); continue; }
-      seen.add(tn);
+      if (seen.has(tn.toUpperCase())) { out.duplicates++; push(tn, 'DUPLICATE', { message: 'مكرر في نفس الجلسة' }); continue; }
+      seen.add(tn.toUpperCase());
       let p = await getParcel(c, tn, !dryRun);
       let registered = false;
       if (!p) {
