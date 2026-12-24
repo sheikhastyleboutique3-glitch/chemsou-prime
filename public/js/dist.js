@@ -6,14 +6,14 @@ import { bulk, bulkSection, addToSelection } from './bulk.js';
 import { notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
-const pendingKey = (tn) => queued().some((q) => q.tracking === tn);
+const pendingKey = (tn) => queued().some((q) => q.tracking.toUpperCase() === tn.toUpperCase());
 
 // Look a parcel up for the scanner. Online: server (authoritative). Offline: only the cached list of my own parcels.
 async function lookup(tn) {
   try { return await get(`/api/my/parcels/${encodeURIComponent(tn)}`); }
   catch (e) {
     if (e instanceof NetError) {
-      const c = cachedParcels().find((p) => p.tracking === tn);
+      const c = cachedParcels().find((p) => p.tracking.toUpperCase() === tn.toUpperCase());
       if (c) return { tracking: c.tracking, status: c.status, statusAr: c.statusAr, events: [], offline: true, allowedActions: c.status === 'ASSIGNED' ? ['DELIVERED', 'CANCELLED', 'RETURNED'] : c.status === 'CANCELLED' ? ['RETURNED'] : [] };
       throw new Error('لا يوجد اتصال، ولا يمكن التحقق من هذا الطرد دون إنترنت');
     }
@@ -115,7 +115,7 @@ export async function parcelView(root, tn) {
       holder.append(h('div', { class: 'notice bad' }, e.code === 'UNKNOWN_TRACKING' ? 'UNKNOWN TRACKING NUMBER — رقم تتبع غير معروف' : e.message), h('a', { class: 'btn', href: '#/' }, 'رجوع'));
       return;
     }
-    const pending = queued().find((q) => q.tracking === tn);
+    const pending = queued().find((q) => q.tracking.toUpperCase() === tn.toUpperCase());
     const act = async (action, label, cls) => {
       const note = await askNote(label); if (note === undefined) return;
       const body = { action, note, opKey: newOpKey() };

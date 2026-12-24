@@ -260,6 +260,16 @@ CREATE OR REPLACE TRIGGER trg_parcel_no_truncate BEFORE TRUNCATE ON parcels FOR 
 
 CREATE OR REPLACE FUNCTION cp_tracking_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'tracking number is immutable'; END $$;
+-- Tracking numbers are matched without regard to capital / small letters. The unique rule is added only when the
+-- existing data has no two numbers that differ just by letter case (otherwise lookups prefer the exact spelling).
+CREATE INDEX IF NOT EXISTS idx_parcels_tn_upper ON parcels (upper(tracking_number));
+DO $cp$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_parcels_tn_upper')
+     AND NOT EXISTS (SELECT 1 FROM parcels GROUP BY upper(tracking_number) HAVING COUNT(*) > 1) THEN
+    CREATE UNIQUE INDEX ux_parcels_tn_upper ON parcels (upper(tracking_number));
+  END IF;
+END $cp$;
+
 CREATE OR REPLACE TRIGGER trg_parcel_tracking_immutable BEFORE UPDATE OF tracking_number ON parcels
   FOR EACH ROW WHEN (NEW.tracking_number IS DISTINCT FROM OLD.tracking_number) EXECUTE FUNCTION cp_tracking_immutable();
 
