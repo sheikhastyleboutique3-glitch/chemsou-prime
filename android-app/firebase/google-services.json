@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "279476078382",
+    "project_id": "chemsou-prime",
+    "storage_bucket": "chemsou-prime.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:279476078382:android:a679abbda03ae8fa4e9cbf",
+        "android_client_info": {
+          "package_name": "com.chemsouprime.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBomiC0oAbl_UMaNbar7pTWgTPKogCy8vY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
