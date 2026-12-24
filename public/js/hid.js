@@ -1,3 +1,4 @@
+import { beep } from './util.js';
 // Hardware barcode / QR scanners (Bluetooth or USB) in "keyboard" (HID) mode type the code very fast and end with Enter.
 // This module captures such bursts anywhere on the page (when no text field is focused) and hands the code to the
 // active screen. When a text field IS focused, the scanner simply types into it and Enter submits the form as usual.
@@ -26,7 +27,15 @@ function keyChar(e) {
 }
 
 const stack = [];
-export function pushScanHandler(fn) { stack.push(fn); return () => { const i = stack.lastIndexOf(fn); if (i >= 0) stack.splice(i, 1); }; }
+// While a page is still loading (slow connection) its scan handler is not there yet: scans are held and handed to the
+// page as soon as it is ready, instead of being lost silently.
+let holding = false; const held = [];
+export function holdScans(on) { holding = on; if (!on) held.length = 0; }
+export function pushScanHandler(fn) {
+  stack.push(fn);
+  if (held.length) { const list = held.splice(0); setTimeout(() => list.forEach((c) => fn(c)), 0); }
+  return () => { const i = stack.lastIndexOf(fn); if (i >= 0) stack.splice(i, 1); };
+}
 export function resetScanHandlers() { stack.length = 0; }
 export const hasScanHandler = () => stack.length > 0;
 
@@ -35,13 +44,13 @@ let buf = '', last = 0;
 function isField(t) { return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable); }
 
 document.addEventListener('keydown', (e) => {
-  if (!stack.length || e.ctrlKey || e.altKey || e.metaKey || isField(e.target)) { buf = ''; return; }
+  if ((!stack.length && !holding) || e.ctrlKey || e.altKey || e.metaKey || isField(e.target)) { buf = ''; return; }
   const now = performance.now();
   if (now - last > MAX_GAP_MS) buf = '';
   last = now;
   if (e.key === 'Enter' || e.key === 'Tab') {
     const code = buf.trim(); buf = '';
-    if (code.length >= 3) { e.preventDefault(); stack[stack.length - 1](code); }
+    if (code.length >= 3) { e.preventDefault(); if (stack.length) stack[stack.length - 1](code); else if (held.length < 50) { held.push(code); beep('tick'); } }
     return;
   }
   const ch = keyChar(e);

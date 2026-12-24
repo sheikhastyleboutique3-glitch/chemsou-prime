@@ -1,9 +1,10 @@
 import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, askNote, modal, debounce, beep } from './util.js';
-import { get, post, NetError, ApiError, enqueue, newOpKey, queued, rejected, clearRejected, onQueueChange, flushQueue, cacheParcels, cachedParcels } from './api.js';
+import { get, post, NetError, SlowError, SCAN_TIMEOUT, ApiError, enqueue, newOpKey, queued, rejected, clearRejected, onQueueChange, flushQueue, cacheParcels, cachedParcels } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { bulk, bulkSection, addToSelection } from './bulk.js';
 import { barcodeButton } from './labels.js';
+import { scanGuard } from './scanq.js';
 import { notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -11,9 +12,9 @@ const pendingKey = (tn) => queued().some((q) => q.tracking.toUpperCase() === tn.
 
 // Look a parcel up for the scanner. Online: server (authoritative). Offline: only the cached list of my own parcels.
 async function lookup(tn) {
-  try { return await get(`/api/my/parcels/${encodeURIComponent(tn)}`); }
+  try { return await get(`/api/my/parcels/${encodeURIComponent(tn)}`, { timeout: SCAN_TIMEOUT() }); }
   catch (e) {
-    if (e instanceof NetError) {
+    if (e instanceof NetError || e instanceof SlowError) { // no / too slow connection: my own parcels from the saved copy
       const c = cachedParcels().find((p) => p.tracking.toUpperCase() === tn.toUpperCase());
       if (c) return { tracking: c.tracking, status: c.status, statusAr: c.statusAr, events: [], offline: true, allowedActions: c.status === 'ASSIGNED' ? ['DELIVERED', 'CANCELLED', 'RETURNED'] : c.status === 'CANCELLED' ? ['RETURNED'] : [] };
       throw new Error('لا يوجد اتصال، ولا يمكن التحقق من هذا الطرد دون إنترنت');
@@ -29,14 +30,14 @@ export async function scanFlow() {
   });
 }
 // Shared by the camera and by Bluetooth/USB scanners: verify the code, then open the parcel.
-async function openCode(code) {
-      try { await lookup(code); location.hash = `#/p/${encodeURIComponent(code)}`; return { kind: 'ok', message: 'تم العثور على الطرد' }; }
+const openCode = scanGuard(async (code) => {
+      try { await lookup(code); location.hash = `#/p/${encodeURIComponent(code)}`; return { kind: 'ok', message: 'تم العثور على الطرد', again: true }; }
       catch (e) {
         if (e instanceof ApiError && e.code === 'UNKNOWN_TRACKING') return { kind: 'err', message: 'UNKNOWN TRACKING NUMBER\nرقم تتبع غير معروف' };
         if (e instanceof ApiError && e.code === 'NOT_YOURS') return { kind: 'err', message: 'هذا الطرد غير مسند إليك' };
         return { kind: 'err', message: e.message };
       }
-}
+});
 function hidOpen() {
   return pushScanHandler(async (raw) => {
     if (bulk.on && location.hash.replace(/^#\/?/, '') === '') { // multi-select mode: a scan adds the parcel to the selection

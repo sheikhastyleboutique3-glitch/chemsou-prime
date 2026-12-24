@@ -1,6 +1,6 @@
 // App-shell cache so the PWA opens offline. API calls are never cached (data must come from the server).
-const V = 'cp-v16';
-const SHELL = ['/', '/style.css', '/vendor/html5-qrcode.min.js', '/js/app.js', '/js/api.js', '/js/util.js', '/js/scanner.js', '/js/dist.js', '/js/admin.js', '/js/hid.js', '/js/printer.js', '/js/labels.js', '/js/update.js', '/js/bulk.js', '/js/session.js', '/js/stockin.js', '/js/ops.js', '/js/notify.js', '/js/icons.js', '/js/files.js', '/js/pdf.js', '/js/exports.js', '/js/quick.js', '/js/chat.js', '/js/rtc.js', '/js/chatmedia.js', '/js/push.js', '/vendor/bwip-js-min.js', '/icons/icon.svg', '/manifest.webmanifest'];
+const V = 'cp-v17';
+const SHELL = ['/', '/style.css', '/vendor/html5-qrcode.min.js', '/js/app.js', '/js/api.js', '/js/util.js', '/js/scanner.js', '/js/dist.js', '/js/admin.js', '/js/hid.js', '/js/printer.js', '/js/labels.js', '/js/update.js', '/js/bulk.js', '/js/session.js', '/js/stockin.js', '/js/ops.js', '/js/notify.js', '/js/icons.js', '/js/files.js', '/js/pdf.js', '/js/exports.js', '/js/quick.js', '/js/chat.js', '/js/rtc.js', '/js/chatmedia.js', '/js/scanq.js', '/js/push.js', '/vendor/bwip-js-min.js', '/icons/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 // Tapping a notification opens (or focuses) the app on the screen it refers to.

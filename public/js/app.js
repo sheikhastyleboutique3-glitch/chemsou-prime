@@ -3,7 +3,7 @@ import { get, post, NetError, setUnauthorizedHandler, onConnectivity, onRealtime
 import * as D from './dist.js';
 import * as A from './admin.js';
 import { labelsView } from './labels.js';
-import { resetScanHandlers } from './hid.js';
+import { resetScanHandlers, holdScans } from './hid.js';
 import { startUpdateChecks, checkForUpdate, versionCard, promptUpdateAtLogin } from './update.js';
 import { quickInfo, lockScreen, watchRelock, quickCard, restoreAfterPassword, offerQuick } from './quick.js';
 import { stockinView } from './stockin.js';
@@ -108,7 +108,7 @@ async function accountView(root) {
 
 async function route() {
   if (!state.user || state.user.mustChangePassword) return;
-  view?.dispose?.(); view = null; resetScanHandlers();
+  view?.dispose?.(); view = null; resetScanHandlers(); holdScans(true);
   const hash = location.hash.replace(/^#\/?/, '');
   if (backBtn) { backBtn.hidden = hash === ''; backBtn.closest('.top')?.classList.toggle('has-back', hash !== ''); }
   const routes = ROUTES[state.user.role];
@@ -120,6 +120,7 @@ async function route() {
   const content = clear(h('div')); main.append(content); // clear() makes append() skip empty values
   try { view = (await fn(content, ...m.slice(1).map((x) => (x === undefined ? undefined : decodeURIComponent(x))))) || null; }
   catch (e) { content.append(h('div', { class: 'notice bad' }, e.message), h('button', { class: 'btn', onClick: route }, 'إعادة المحاولة')); }
+  finally { holdScans(false); }
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', () => {
