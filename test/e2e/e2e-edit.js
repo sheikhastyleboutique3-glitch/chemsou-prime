@@ -16,12 +16,11 @@ async function as(user, pass, method, url, body) {
 }
 const api = (m, u, b) => as('admin', PW, m, u, b);
 const hisham = (m, u, b) => as('hisham', 'hisham-pass-1234', m, u, b);
-async function confirmPw(page, { reason = 'سُجّل بالخطأ', password = PW, pick } = {}) {
-  await page.waitForSelector('.overlay form.sheet');
+// confirm window: no password, no reason; coloured confirm + cancel buttons
+async function confirmPw(page, { pick, cancel = false } = {}) {
+  await page.waitForSelector('.overlay .confirm-sheet');
   if (pick) await page.click(`.overlay .chip:has-text("${pick}")`);
-  const ta = page.locator('.overlay form.sheet > textarea'); if (await ta.count()) await ta.fill(reason);
-  await page.fill('.overlay input[type=password]', password);
-  await page.click('.overlay form.sheet button[type=submit]'); await sleep(1200);
+  await page.click(cancel ? '.overlay .confirm-cancel' : '.overlay .confirm-ok'); await sleep(1200);
 }
 const status = async (t) => (await api('GET', `/api/admin/parcels/${t}`)).status;
 
@@ -42,18 +41,20 @@ const status = async (t) => (await api('GET', `/api/admin/parcels/${t}`)).status
     await hisham('POST', '/api/my/parcels/000000000001/action', { action: 'DELIVERED', note: 'تم' });
     await page.goto(BASE + '/#/search/000000000001'); await page.waitForSelector('.timeline');
     await page.click('.timeline button:has-text("حذف")');
-    await confirmPw(page, { password: 'wrong-pass' });
-    check('wrong admin password: refused, parcel unchanged, admin stays logged in', (await status('000000000001')) === 'DELIVERED' && (await page.locator('.bottom-nav').count()) === 1 && (await page.locator('.toast:has-text("كلمة مرور المدير غير صحيحة")').count()) >= 1);
-    await page.click('.overlay button:has-text("إلغاء")').catch(() => {});
+    check('confirm window: no password field, coloured confirm (red) and cancel buttons', (await page.locator('.overlay input[type=password]').count()) === 0
+      && (await page.locator('.overlay .confirm-ok.bad').count()) === 1 && (await page.locator('.overlay .confirm-cancel').count()) === 1);
+    await sleep(700); await page.screenshot({ path: path.join(SHOTS, 'confirm-delete.png') });
+    await confirmPw(page, { cancel: true });
+    check('cancel: nothing changes', (await status('000000000001')) === 'DELIVERED' && (await page.locator('.overlay').count()) === 0);
     await page.click('.timeline button:has-text("حذف")'); await confirmPw(page);
     check('delete "delivered": parcel back to ASSIGNED', (await status('000000000001')) === 'ASSIGNED');
     await page.waitForSelector('.timeline li.voided');
-    check('deleted operation stays visible, struck out, with reason', /سُجّل بالخطأ/.test(await page.textContent('.timeline li.voided')));
+    check('deleted operation stays visible, struck out, with the default reason', /بقرار المدير/.test(await page.textContent('.timeline li.voided')));
     await page.screenshot({ path: path.join(SHOTS, 'edit-01-voided.png'), fullPage: true });
-    await page.click('.timeline button:has-text("استرجاع")'); await confirmPw(page, { reason: 'كان صحيحاً' });
+    await page.click('.timeline button:has-text("استرجاع")'); await confirmPw(page);
     check('restore: parcel DELIVERED again', (await status('000000000001')) === 'DELIVERED');
     await page.waitForSelector('.timeline button:has-text("تعديل")');
-    await page.click('.timeline button:has-text("تعديل")'); await confirmPw(page, { reason: 'ضغط خطأ', pick: 'مرتجع' });
+    await page.click('.timeline button:has-text("تعديل")'); await confirmPw(page, { pick: 'مرتجع' });
     const d1 = await api('GET', '/api/admin/parcels/000000000001');
     check('edit "delivered" → return: RETURN_PENDING, recorded by admin for هشام', d1.status === 'RETURN_PENDING' && d1.events.at(-1).by === 'المدير' && d1.events.at(-1).distributor === 'هشام');
     const ass = d1.events.find((e) => e.type === 'ASSIGNED');

@@ -1,17 +1,17 @@
-import { h, toast, fmt, statusBadge, EVENT_AR, STATUS, confirmWithPassword } from './util.js';
+import { h, toast, fmt, statusBadge, EVENT_AR, STATUS, confirmAction } from './util.js';
 import { post, NetError } from './api.js';
 
-// Admin delete / edit / restore of operations. The server enforces the rules (latest operation only, password, reason).
+// Admin delete / edit / restore of operations. The server enforces the rules (latest operation only); every action is in the audit log.
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم' : e.message);
 const EDIT_TO = [['DELIVERED', '✅ تم التوصيل'], ['CANCELLED', '🚫 تم الإلغاء'], ['RETURNED', '↩️ مرتجع']];
 
 export async function deleteOp(ev, tracking, done) {
-  const r = await confirmWithPassword('حذف العملية', `سيتم حذف «${EVENT_AR[ev.type] || ev.type}» على الطرد ${tracking} وإرجاع الطرد إلى حالته السابقة. تبقى العملية ظاهرة مشطوبة في السجل ويمكن استرجاعها.`, { okLabel: '🗑 حذف' });
+  const r = await confirmAction('حذف العملية', `سيتم حذف «${EVENT_AR[ev.type] || ev.type}» على الطرد ${tracking} وإرجاع الطرد إلى حالته السابقة. تبقى العملية ظاهرة مشطوبة في السجل ويمكن استرجاعها.`, { okLabel: '🗑 حذف' });
   if (!r) return;
   try { const x = await post(`/api/admin/events/${ev.id}/void`, r); toast(`تم الحذف. الحالة الآن: ${STATUS[x.status]?.[0] || x.status}`, 'ok'); done?.(); } catch (e) { toast(errMsg(e), 'err', 6000); }
 }
 export async function restoreOp(ev, tracking, done) {
-  const r = await confirmWithPassword('استرجاع العملية', `سيتم استرجاع «${EVENT_AR[ev.type] || ev.type}» على الطرد ${tracking}.`, { okLabel: '↩ استرجاع', danger: false });
+  const r = await confirmAction('استرجاع العملية', `سيتم استرجاع «${EVENT_AR[ev.type] || ev.type}» على الطرد ${tracking}.`, { okLabel: '↩ استرجاع', danger: false });
   if (!r) return;
   try { await post(`/api/admin/events/${ev.id}/restore`, r); toast('تم الاسترجاع', 'ok'); done?.(); } catch (e) { toast(errMsg(e), 'err', 6000); }
 }
@@ -22,7 +22,7 @@ export async function editOp(ev, tracking, done) {
   const paint = () => { chips.replaceChildren(...EDIT_TO.map(([k, l]) => h('button', { type: 'button', class: `chip ${action === k ? 'on' : ''}`, onClick: () => { action = k; paint(); } }, l))); };
   paint();
   const extra = h('div', null, h('div', { class: 'muted small' }, 'العملية الصحيحة:'), chips, note);
-  const r = await confirmWithPassword('تعديل العملية', `العملية الحالية «${EVENT_AR[ev.type]}» على الطرد ${tracking} ستُحذف وتُسجَّل العملية الصحيحة مكانها.`, { okLabel: '✏️ حفظ التعديل', danger: false, extra });
+  const r = await confirmAction('تعديل العملية', `العملية الحالية «${EVENT_AR[ev.type]}» على الطرد ${tracking} ستُحذف وتُسجَّل العملية الصحيحة مكانها.`, { okLabel: '✏️ حفظ التعديل', danger: false, extra });
   if (!r) return;
   if (!action) return toast('اختر العملية الصحيحة', 'warn');
   try { await post(`/api/admin/events/${ev.id}/correct`, { ...r, action, note: note.value }); toast('تم التعديل', 'ok'); done?.(); } catch (e) { toast(errMsg(e), 'err', 6000); }

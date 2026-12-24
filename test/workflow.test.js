@@ -383,8 +383,6 @@ test('delete an operation: parcel goes back, counters and reports follow, histor
   const h = dist.hisham.user; const t = slices.hisham[0];
   await core.distributorAction(h, t, 'DELIVERED', 'تم');
   const delivered = (await core.parcelDetail(t)).deletableId;
-  await assert.rejects(() => core.voidEvent(admin, delivered, 'خطأ', 'wrong-password'), (e) => e.code === 'BAD_PASSWORD');
-  await assert.rejects(() => core.voidEvent(admin, delivered, '', PW), (e) => e.code === 'BAD_INPUT');
   assert.equal((await core.dashboard()).delivered, 1);
   await core.voidEvent(admin, delivered, 'سُجّل بالخطأ', PW);
   const d = await core.parcelDetail(t);
@@ -467,7 +465,6 @@ test('Z report follows deletions, a closed session is marked modified; sessions:
   assert.equal(again.modified, true); assert.equal(again.z.movements.delivered, 0); assert.equal(again.original.movements.delivered, 1);
   assert.equal(again.z.reconciled, true);
   await assert.rejects(() => core.deleteSession(admin, closed.id, PW), (e) => e.code === 'NOT_EMPTY');
-  await assert.rejects(() => core.hideSession(admin, closed.id, true, 'قديمة', 'bad'), (e) => e.code === 'BAD_PASSWORD');
   await core.hideSession(admin, closed.id, true, 'قديمة', PW);
   assert.equal((await core.listSessions()).some((s) => s.id === closed.id), false);
   assert.equal((await core.listSessions({ includeHidden: true })).find((s) => s.id === closed.id).hiddenReason, 'قديمة');
@@ -498,7 +495,6 @@ test('delete a distributor: refused while holding parcels, name and username reu
   const { core, admin, dist, slices } = await setup();
   await assert.rejects(() => core.deleteDistributor(admin, dist.abdelilah.id, PW), (e) => e.code === 'HAS_PARCELS' && e.extra.parcels === 40);
   for (const t of slices.abdelilah) await core.distributorAction(dist.abdelilah.user, t, 'DELIVERED');
-  await assert.rejects(() => core.deleteDistributor(admin, dist.abdelilah.id, 'nope'), (e) => e.code === 'BAD_PASSWORD');
   await core.deleteDistributor(admin, dist.abdelilah.id, PW);
   assert.ok(!(await core.listDistributors()).some((d) => d.id === dist.abdelilah.id));
   await assert.rejects(() => core.login('abdelilah', 'abdelilah-pass-1234', 'x'), (e) => e.code === 'BAD_LOGIN');
@@ -832,4 +828,20 @@ test('chat attachments: photo / voice / file checked by their bytes, size and qu
   const { messages } = await core.chatMessages(admin, dist.hisham.id);
   assert.deepEqual(messages.map((m) => m.kind), ['image', 'voice', 'file', 'file']);
   await assert.rejects(() => core.db.query("UPDATE messages SET body='x' WHERE id=$1", [m1.id]));
+});
+
+test('admin confirmations: delete / restore / hide need no password and no reason (default reason, audit log kept)', async () => {
+  const w = await makeWorld(); const { core, admin, dist } = w;
+  await core.registerParcels(admin, ['NP000001']); await core.assign(admin, dist.hisham.id, ['NP000001']);
+  await core.distributorAction(dist.hisham.user, 'NP000001', 'DELIVERED');
+  const ev = (await core.parcelDetail('NP000001')).deletableId;
+  await core.voidEvent(admin, ev, '', undefined);
+  const d = await core.parcelDetail('NP000001'); assert.equal(d.status, 'ASSIGNED');
+  assert.equal(d.history.find((e) => e.id === ev).voidReason, 'بقرار المدير');
+  await core.restoreEvent(admin, ev, null, undefined); assert.equal((await core.parcelDetail('NP000001')).status, 'DELIVERED');
+  const audit = (await core.db.query("SELECT action FROM audit_log WHERE action IN ('OPERATION_DELETED','OPERATION_RESTORED') ORDER BY id")).map((r) => r.action);
+  assert.deepEqual(audit, ['OPERATION_DELETED', 'OPERATION_RESTORED']);
+  // still admin only, also inside the core (not just the HTTP route)
+  await assert.rejects(() => core.voidEvent(dist.hisham.user, ev, '', undefined), (e) => e.status === 403);
+  await assert.rejects(() => core.deleteDistributor(dist.hisham.user, dist.ayoub.id), (e) => e.status === 403);
 });

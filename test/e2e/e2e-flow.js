@@ -87,9 +87,9 @@ const confirm = async (page) => { await page.click('.overlay .btn.primary >> nth
     check('parcel of another distributor than expected waits for review (not received yet)', (await page.locator('.list-item.review:has-text("000000000071")').count()) === 1 && (await api('GET', '/api/admin/parcels/000000000071')).status === 'ASSIGNED');
     await page.click('.list-item.review button:has-text("استلام")'); await sleep(1000);
     check('«استلام» on the reviewed parcel receives it', (await api('GET', '/api/admin/parcels/000000000071')).status === 'RETURNED_TO_WAREHOUSE');
-    // undo a receipt scanned by mistake (admin password + reason)
+    // undo a receipt scanned by mistake (one confirm tap)
     await page.click('.list-item:has-text("000000000071") button[title="تراجع عن الاستلام"]');
-    await page.waitForSelector('.overlay form.sheet'); await page.fill('.overlay form.sheet > textarea', 'مسح بالخطأ'); await page.fill('.overlay input[type=password]', 'Admin-Pass-123'); await page.click('.overlay form.sheet button[type=submit]'); await sleep(1200);
+    await page.waitForSelector('.overlay .confirm-sheet'); await page.click('.overlay .confirm-ok'); await sleep(1200);
     const back = await api('GET', '/api/admin/parcels/000000000071');
     check('undo a receipt: parcel goes back to its distributor', back.status === 'ASSIGNED' && back.responsible === 'أيوب');
 

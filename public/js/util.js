@@ -111,28 +111,14 @@ export async function askNote(title, placeholder = 'ملاحظة اختياري�
   const r = await modal(title, body, [{ label: 'تأكيد', value: 'ok', cls: 'primary' }, { label: 'رجوع', value: null }]);
   return r === 'ok' ? ta.value.trim() : undefined; // undefined = cancelled, '' = no note
 }
-// Confirmation for destructive admin actions: reason (optional) + admin password. Resolves {reason, password} or null.
-export function confirmWithPassword(title, text, { needReason = true, okLabel = 'تأكيد', danger = true, extra = null } = {}) {
-  return new Promise((resolve) => {
-    const reason = needReason ? h('textarea', { class: 'input', rows: '2', maxlength: '300', dir: 'auto', placeholder: 'السبب (إلزامي)' }) : null;
-    const pw = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: 'كلمة مرور المدير', dir: 'ltr' });
-    const err = h('div', { class: 'notice bad', hidden: '' });
-    let release = () => {};
-    const close = (v) => { release(); ov.remove(); resolve(v); };
-    const ok = h('button', { class: `btn ${danger ? 'bad' : 'primary'}`, type: 'submit' }, okLabel);
-    const ov = h('div', { class: 'overlay', role: 'dialog', 'aria-modal': 'true' },
-      h('form', { class: 'sheet', onSubmit: (e) => {
-        e.preventDefault();
-        if (reason && reason.value.trim().length < 2) { err.textContent = 'اكتب السبب'; err.hidden = false; reason.focus(); return; }
-        if (!pw.value) { err.textContent = 'أدخل كلمة مرور المدير'; err.hidden = false; pw.focus(); return; }
-        close({ reason: reason ? reason.value.trim() : null, password: pw.value });
-      } }, h('h3', null, title), text ? h('p', null, text) : null, extra, reason, pw, err,
-        h('div', { class: 'row gap' }, ok, h('button', { class: 'btn', type: 'button', onClick: () => close(null) }, 'إلغاء'))));
-    document.body.append(ov); (reason || pw).focus();
-    release = trapBack(() => { release = () => {}; ov.remove(); resolve(null); });
-  });
+// Confirmation for admin actions (delete / restore / edit / hide): one window with a coloured confirm button and a
+// cancel button, no password. Resolves {} (confirmed) or null (cancelled). `extra` = optional content (e.g. choices).
+export async function confirmAction(title, text, { okLabel = 'تأكيد', danger = true, extra = null } = {}) {
+  const v = await modal(title, h('div', { class: 'confirm-body' }, text ? h('p', null, text) : null, extra),
+    [{ label: okLabel, value: 'ok', cls: `confirm-ok ${danger ? 'bad' : 'good'}` }, { label: 'إلغاء', value: null, cls: 'confirm-cancel' }], { cls: 'confirm-sheet' });
+  return v === 'ok' ? {} : null;
 }
-export const confirmBox = async (title, text, okLabel = 'تأكيد') => (await modal(title, h('p', null, text), [{ label: okLabel, value: 'ok', cls: 'primary' }, { label: 'إلغاء', value: null }])) === 'ok';
+export const confirmBox = async (title, text, okLabel = 'تأكيد') => (await modal(title, h('p', null, text), [{ label: okLabel, value: 'ok', cls: 'confirm-ok primary' }, { label: 'إلغاء', value: null, cls: 'confirm-cancel' }], { cls: 'confirm-sheet' })) === 'ok';
 
 // ---- feedback: sound + vibration ----
 let audio;
