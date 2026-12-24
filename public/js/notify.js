@@ -1,4 +1,5 @@
 import { h, clear, toast, state, beep, stripEmoji } from './util.js';
+import { pushActive } from './push.js';
 
 // System notifications for workflow events, with the PHONE'S DEFAULT notification sound and vibration.
 // - Android APK: native notifications (Capacitor LocalNotifications) on a high-importance channel with no custom
@@ -20,7 +21,7 @@ export function prefs() {
   for (const [k] of EVENTS[state.user?.role] || []) if (p[k] === undefined) p[k] = true;
   return p;
 }
-const savePrefs = (p) => localStorage.setItem(prefKey(), JSON.stringify(p));
+const savePrefs = (p) => { localStorage.setItem(prefKey(), JSON.stringify(p)); window.dispatchEvent(new Event('cp-prefs-changed')); };
 
 let channelReady = false;
 async function ensureChannel(ln) {
@@ -78,6 +79,7 @@ function groupedNow(key, item, build) {
 /** Called for every realtime event; decides what this user is notified about. */
 export function handleRealtimeForNotifications(e) {
   const u = state.user; if (!u) return;
+  if (pushActive() && document.visibilityState !== 'visible') return; // in the background Firebase delivers it (no duplicate)
   const p = prefs();
   if (e.type === 'chat') {
     if (e.fromUserId === u.id) return;

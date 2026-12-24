@@ -2,6 +2,7 @@ import { h, clear, state, toast } from './util.js';
 import { icon } from './icons.js';
 import { get, post, NetError } from './api.js';
 import { notify } from './notify.js';
+import { pushActive } from './push.js';
 
 // Voice / video calls between the admin side and one distributor (WebRTC).
 // The server only relays small signalling messages (live stream, targeted to the two users) and keeps the call log.
@@ -191,7 +192,7 @@ function showIncoming(e) {
   const c = { id: e.callId, role: 'callee', video: !!e.video, phase: 'incoming', peerName: e.fromName, distributorId: e.distributorId, queued: [], pendingIce: [], iceBuf: [], facing: 'user' };
   cur = c; overlay(); document.body.classList.add('in-call');
   setStatus(e.video ? 'مكالمة فيديو واردة…' : 'مكالمة صوتية واردة…'); paintControls(); startRing('in');
-  notify(`مكالمة ${e.video ? 'فيديو' : 'صوتية'} من ${e.fromName}`, 'اضغط للرد', { url: state.user.role === 'ADMIN' ? `#/chat/${e.distributorId}` : '#/chat', tag: `call|${e.callId}` });
+  if (!pushActive() || document.visibilityState === 'visible') notify(`مكالمة ${e.video ? 'فيديو' : 'صوتية'} من ${e.fromName}`, 'اضغط للرد', { url: state.user.role === 'ADMIN' ? `#/chat/${e.distributorId}` : '#/chat', tag: `call|${e.callId}` });
   c.ringTimer = setTimeout(() => { if (cur === c && c.phase === 'incoming') release(c); }, 60000);
 }
 async function declineIncoming() {
@@ -210,6 +211,11 @@ async function acceptIncoming() {
   const q = c.queued.splice(0); for (const s of q) await handleSignal(c, s);
 }
 
+/** A call may be ringing that we missed live (app was closed / asleep): ask the server and show it. */
+export async function checkPendingCall() {
+  if (cur || !state.user) return;
+  try { const { call } = await get('/api/calls/pending'); if (call && !cur) showIncoming(call); } catch { /* offline */ }
+}
 export async function endActiveCall() {
   const c = cur; if (!c) return;
   const id = c.id; release(c); if (id) post(`/api/calls/${id}/end`, {}).catch(() => {});

@@ -107,6 +107,10 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   app.get('/api/chat/:id/messages', needUser, async (req, res) => res.json(await core.chatMessages(req.user, req.params.id, { after: req.query.after, before: req.query.before, limit: req.query.limit })));
   app.post('/api/chat/:id/messages', needUser, async (req, res) => res.status(201).json(await core.chatSend(req.user, req.params.id, req.body?.body)));
   app.post('/api/chat/:id/read', needUser, async (req, res) => res.json(await core.chatRead(req.user, req.params.id)));
+  app.post('/api/push/register', needUser, async (req, res) => res.json(await core.pushRegister(req.user, req.body?.token, req.body?.prefs)));
+  app.post('/api/push/unregister', needUser, async (req, res) => res.json(await core.pushUnregister(req.user, req.body?.token)));
+  app.get('/api/push/status', needUser, async (req, res) => res.json({ enabled: core.pushEnabled() }));
+  app.get('/api/calls/pending', needUser, async (req, res) => res.json(await core.callPending(req.user)));
   app.get('/api/rtc/config', needUser, async (req, res) => res.json(await core.iceServers()));
   app.post('/api/calls', needUser, async (req, res) => res.status(201).json(await core.callStart(req.user, req.body?.distributorId, !!req.body?.video)));
   app.post('/api/calls/:id/answer', needUser, async (req, res) => res.json(await core.callAnswer(req.user, req.params.id, req.body?.accept === true)));

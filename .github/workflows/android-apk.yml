@@ -71,6 +71,17 @@ jobs:
           npx capacitor-assets generate --android   # launcher icons, adaptive icon and splash from android-app/assets
           npx cap sync android
 
+      - name: Firebase config (push notifications)
+        env:
+          GSJ: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GSJ" ]; then
+            printf '%s' "$GSJ" > android/app/google-services.json
+            echo "Firebase enabled (google-services.json from repository secret)"
+          else
+            echo "No GOOGLE_SERVICES_JSON secret: building without push (everything else works)"
+          fi
+
       - name: Select signing key
         env:
           KEYSTORE_B64: ${{ secrets.CP_KEYSTORE_B64 }}

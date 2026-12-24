@@ -33,6 +33,23 @@ if (process.argv.includes('--patch-manifest')) {
   }
   console.log('notification icon copied');
 
+  // Ringtone for the call notification channel (res/raw/ring.wav): a phone-like double ring repeated for ~24 s, because Android
+  // plays a channel sound once and a short sound would stop after one second.
+  {
+    const rate = 11025, secs = 24, n = rate * secs, pcm = Buffer.alloc(n * 2);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate, c = t % 3;                       // 3 s cycle: ring 0-0.4, pause, ring 0.6-1.0, silence
+      const on = (c < 0.4) || (c >= 0.6 && c < 1.0);
+      const env = on ? Math.min(1, ((c % 0.6) / 0.02), (0.4 - (c % 0.6)) / 0.02) : 0; // short fade avoids clicks
+      const v = on ? 0.55 * Math.max(0, env) * (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 480 * t)) / 2 : 0;
+      pcm.writeInt16LE(Math.round(v * 32767), i * 2);
+    }
+    const h = Buffer.alloc(44); h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+    fs.mkdirSync(path.join(res, 'raw'), { recursive: true }); fs.writeFileSync(path.join(res, 'raw', 'ring.wav'), Buffer.concat([h, pcm]));
+    console.log('ringtone written');
+  }
+
   // Stable signing key + increasing versionCode, so a new APK installs over the old one (Android rejects a different key).
   const gradle = path.join(__dirname, 'android', 'app', 'build.gradle');
   let g = fs.readFileSync(gradle, 'utf8');
@@ -67,7 +84,7 @@ const config = {
   appId: 'com.chemsouprime.app',
   appName: 'Chemsou Prime',
   webDir: 'www',
-  plugins: { LocalNotifications: { smallIcon: 'ic_stat_cp', iconColor: '#0f766e' } },
+  plugins: { PushNotifications: { presentationOptions: [] }, LocalNotifications: { smallIcon: 'ic_stat_cp', iconColor: '#0f766e' } },
   server: { url: server, cleartext: false, allowNavigation: [url.host], errorPath: 'error.html' },
   // The web app reads this to know which APK build is installed and to offer newer ones.
   // adjustMarginsForEdgeToEdge 'auto': on Android 15+ (edge-to-edge enforced) keep the page out from under the
