@@ -32,7 +32,12 @@ h2 { font-size: 1.3rem; } h3 { font-size: 1.05rem; color: var(--muted); }
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .back-btn { display: inline-flex; align-items: center; gap: 4px; background: var(--chip); border: 0; border-radius: 10px; height: 40px; padding: 0 12px; font: inherit; font-weight: 700; color: var(--text); flex: none; }
 .brand strong { white-space: nowrap; }
-@media (max-width: 420px) { .brand:has(.back-btn:not([hidden])) strong { display: none; } }
+/* Narrow phones: the header only has room for the back button, the logo and the action buttons. The name and the user's
+   name are hidden by a class set from JS (older Android WebViews do not support :has()). */
+.brand strong { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.top > .row { flex: none; min-width: 0; }
+@media (max-width: 480px) { .top .who { display: none; } .top.has-back .brand strong { display: none; } }
+@media (max-width: 360px) { .top .brand img { display: none; } .top .icon-btn { width: 36px; height: 36px; } .top > .row.gap { gap: 6px; } }
 .top .who { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .brand img { width: 28px; height: 28px; }
 .who { font-size: .85rem; }
 .icon-btn { background: var(--chip); border: 0; border-radius: 10px; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
@@ -233,3 +238,9 @@ html[dir="rtl"] .send-btn .ico { transform: scaleX(-1); }
 @keyframes cp-ring { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.35); } 100% { box-shadow: 0 0 0 28px rgba(255,255,255,0); } }
 @media (prefers-reduced-motion: reduce) { .call-overlay .avatar.big { animation: none !important; } }
 .msg .tick { display: inline-flex; margin-inline-start: 4px; vertical-align: middle; } .msg .tick .ico { width: 14px; height: 14px; margin: 0; } .msg .tick.read { color: #7dd3fc; }
+
+/* parcel barcode window: always black on white so it scans from the screen, also in the dark theme */
+.barcode-box { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.barcode-paper { background: #fff; border-radius: 12px; padding: 12px; display: flex; justify-content: center; }
+.barcode-img { width: 100%; max-width: 420px; height: auto; image-rendering: pixelated; }
+.barcode-sheet .row.gap { flex-wrap: wrap; }
