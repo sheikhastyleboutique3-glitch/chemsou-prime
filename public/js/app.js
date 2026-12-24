@@ -9,7 +9,8 @@ import { quickInfo, lockScreen, watchRelock, quickCard, restoreAfterPassword, of
 import { stockinView } from './stockin.js';
 import { handleRealtimeForNotifications, notificationsCard } from './notify.js';
 import { chatHeaderButton, refreshUnread, chatListView, chatThreadView } from './chat.js';
-import { initCalls, onCallEvent, endActiveCall } from './rtc.js';
+import { initCalls, onCallEvent, endActiveCall, checkPendingCall } from './rtc.js';
+import { initPush, stopPush, pushCard } from './push.js';
 import { zReportView, sessionListView } from './session.js';
 
 const app = $('#app');
@@ -47,7 +48,7 @@ function loginScreen() {
 async function enter(user, { password = null } = {}) {
   state.user = user; state.timezone = user.timezone || state.timezone;
   if (user.mustChangePassword) return forcePassword();
-  shell(); startRealtime(); initCalls(); refreshUnread();
+  shell(); startRealtime(); initCalls(); refreshUnread(); initPush(); checkPendingCall();
   if (user.role === 'DISTRIBUTOR') flushQueue();
   route();
   // after login / unlock: first the update window, then (once) the offer to use the fingerprint instead of the password
@@ -58,7 +59,7 @@ function forcePassword() {
     h('button', { class: 'btn', onClick: logout }, 'تسجيل الخروج')));
   document.addEventListener('cp-pw-changed', () => enter(state.user), { once: true });
 }
-async function logout() { endActiveCall(); try { await post('/api/auth/logout'); } catch { /* offline: cookie cleared server-side on expiry */ } state.user = null; stopRealtime(); wipeLocalUserData(); loginScreen(); }
+async function logout() { endActiveCall(); await stopPush(); try { await post('/api/auth/logout'); } catch { /* offline: cookie cleared server-side on expiry */ } state.user = null; stopRealtime(); wipeLocalUserData(); loginScreen(); }
 setUnauthorizedHandler(() => { if (state.user) { state.user = null; stopRealtime(); toast('انتهت الجلسة، يرجى تسجيل الدخول', 'warn'); loginScreen(); } });
 
 // ---------------- shell ----------------
@@ -102,7 +103,7 @@ const ROUTES = {
 };
 async function accountView(root) {
   root.append(h('h2', null, 'حسابي'), h('div', { class: 'card' }, h('div', null, 'الاسم: ', h('strong', null, state.user.displayName)), h('div', null, 'اسم المستخدم: ', h('span', { class: 'mono' }, state.user.username))), A.passwordForm(),
-    quickCard(), notificationsCard(), versionCard(), A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
+    quickCard(), notificationsCard(), pushCard(), versionCard(), A.scannerTestCard(), h('button', { class: 'btn', onClick: cycleTheme }, '🌓 تغيير السمة'), h('button', { class: 'btn bad', onClick: logout }, 'تسجيل الخروج'));
 }
 
 async function route() {

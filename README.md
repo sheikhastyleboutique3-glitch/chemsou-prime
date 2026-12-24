@@ -79,6 +79,14 @@ At login the app also shows a window when a newer APK exists («تحديث ال�
 - Ringing works while the app is open or in the background; a fully closed app needs push notifications (not included).
 - Android needs the microphone permission (APK #14 or newer).
 
+## Push notifications (ringing and alerts while the app is closed)
+Firebase Cloud Messaging, Android APK only. Setup (one time):
+1. Firebase console: create a project, add an Android app with package `com.chemsouprime.app`, download `google-services.json`.
+2. GitHub repo > Settings > Secrets > Actions: secret `GOOGLE_SERVICES_JSON` = the whole file. Rebuild the APK (push to main touching `android-app/` or run the workflow).
+3. Firebase > Project settings > Service accounts > Generate new private key. Render > Environment: `FCM_SERVICE_ACCOUNT` = the whole JSON (or its base64).
+4. Install the new APK and open it once; allow notifications. Admin > Settings shows the state.
+Pushed: incoming calls (loud ring channel `cp-calls`, 40 s life; a missed call replaces the ring in the tray), chat messages, and the parcel events chosen in each user's notification settings. While the app is open the live connection shows them instead (no duplicates). Not included: a full-screen call screen over the lock screen, iOS, browser push.
+
 ## Status model
 
 | Status | Meaning | Physical custody |

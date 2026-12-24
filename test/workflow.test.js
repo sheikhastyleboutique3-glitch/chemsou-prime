@@ -726,3 +726,58 @@ test('rtc config: STUN by default; Cloudflare / Metered / static TURN when confi
   w = await mk({ CF_TURN_KEY_ID: 'kid', CF_TURN_API_TOKEN: 't' }, async () => { throw new Error('offline'); });
   r = await w.core.iceServers(); assert.equal(r.turn, false); assert.match(r.iceServers[0].urls[0], /^stun:/);
 });
+
+test('push (Firebase): tokens, per-event choices, call ringing channel, missed/chat, pending call, dead tokens removed, off without credentials', async () => {
+  const crypto = require('node:crypto');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = { client_email: 'svc@proj.iam.gserviceaccount.com', project_id: 'proj-1', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  const sent = []; let authBody = null; const dead = new Set();
+  const fetchImpl = async (url, o) => {
+    if (url === 'https://oauth2.googleapis.com/token') { authBody = o.body; return { ok: true, json: async () => ({ access_token: 'AT', expires_in: 3600 }) }; }
+    const m = JSON.parse(o.body).message; if (dead.has(m.token)) return { ok: false, status: 404, text: async () => 'UNREGISTERED' };
+    sent.push({ url, auth: o.headers.Authorization, m }); return { ok: true, status: 200 };
+  };
+  const w = await makeWorld('Africa/Algiers', { env: { FCM_SERVICE_ACCOUNT: JSON.stringify(account) }, fetch: fetchImpl });
+  const { core, admin, dist } = w; const T = (c) => `token-${c}`.padEnd(30, 'x');
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  await assert.rejects(() => core.pushRegister(admin, 'short', {}), /غير صالح/);
+  await core.pushRegister(admin, T('admin'), { chat: true, calls: true, delivered: false });
+  await core.pushRegister(dist.hisham.user, T('hisham'), {});
+  await core.pushRegister(dist.shamsou.user, T('shamsou'), {});
+  // the JWT sent to Google is really signed by the service account key
+  await core.chatSend(dist.hisham.user, null, 'مرحبا'); await settle();
+  const [h, c, sg] = decodeURIComponent(authBody.split('assertion=')[1]).split('.');
+  assert.ok(crypto.createVerify('RSA-SHA256').update(`${h}.${c}`).verify(publicKey, Buffer.from(sg, 'base64url')));
+  assert.deepEqual(sent.map((x) => x.m.token), [T('admin')]); // only the admin side; not hisham himself, not another distributor
+  assert.equal(sent[0].auth, 'Bearer AT'); assert.equal(sent[0].m.notification.title, 'هشام'); assert.equal(sent[0].m.notification.body, 'مرحبا');
+  assert.equal(sent[0].m.data.url, `#/chat/${dist.hisham.id}`); assert.equal(sent[0].m.android.priority, 'HIGH');
+  // reply goes to hisham only
+  sent.length = 0; await core.chatSend(admin, dist.hisham.id, 'أهلاً'); await settle();
+  assert.deepEqual(sent.map((x) => x.m.token), [T('hisham')]); assert.equal(sent[0].m.data.url, '#/chat');
+  // an event the user switched off is not pushed; the others still are
+  sent.length = 0; core.bus.emit('change', { type: 'parcel', action: 'DELIVERED', distributorId: dist.hisham.id, distributorName: 'هشام', tracking: '000000000001' }); await settle();
+  assert.equal(sent.length, 0);
+  core.bus.emit('change', { type: 'assigned', distributorId: dist.hisham.id, count: 3 }); await settle();
+  assert.deepEqual(sent.map((x) => [x.m.token, x.m.notification.body]), [[T('hisham'), 'أُسند إليك 3 طرد']]);
+  // incoming call: ring channel, short life, only the callee
+  sent.length = 0; const r = await core.callStart(admin, dist.hisham.id, true); await settle();
+  assert.equal(sent.length, 1); assert.equal(sent[0].m.token, T('hisham'));
+  assert.equal(sent[0].m.android.notification.channel_id, 'cp-calls'); assert.equal(sent[0].m.android.ttl, '40s'); assert.match(sent[0].m.notification.title, /مكالمة فيديو من المدير/);
+  // the phone that was closed asks "is something ringing for me?"
+  assert.equal((await core.callPending(dist.hisham.user)).call.callId, r.callId);
+  assert.equal((await core.callPending(dist.shamsou.user)).call, null);
+  // missed call -> push to the callee
+  sent.length = 0; await core.callEnd(admin, r.callId); await settle();
+  assert.equal((await core.callPending(dist.hisham.user)).call, null);
+  assert.ok(sent.some((x) => x.m.token === T('hisham') && x.m.notification.title === 'مكالمة فائتة' && x.m.android.notification.tag === `call|${r.callId}` && x.m.android.notification.channel_id === 'cp-workflow')); // replaces the ringing notification in the tray
+  // a token Google reports as unregistered is deleted
+  dead.add(T('shamsou')); await core.chatSend(admin, dist.shamsou.id, 'x'); await settle();
+  assert.equal((await core.db.query('SELECT 1 FROM push_tokens WHERE token=$1', [T('shamsou')])).length, 0);
+  // logout side: unregister only removes the caller's own token
+  await core.pushUnregister(dist.shamsou.user, T('hisham')); assert.equal((await core.db.query('SELECT 1 FROM push_tokens WHERE token=$1', [T('hisham')])).length, 1);
+  await core.pushUnregister(dist.hisham.user, T('hisham')); assert.equal((await core.db.query('SELECT 1 FROM push_tokens WHERE token=$1', [T('hisham')])).length, 0);
+  // without credentials nothing is sent and nothing breaks
+  const w2 = await makeWorld('Africa/Algiers', { env: {}, fetch: async () => { throw new Error('must not be called'); } });
+  await w2.core.pushRegister(w2.admin, T('a2'), {}); await w2.core.chatSend(w2.dist.hisham.user, null, 'hi'); await settle();
+  assert.equal(w2.core.pushEnabled(), false);
+});

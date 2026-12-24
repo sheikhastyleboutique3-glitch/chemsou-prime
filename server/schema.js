@@ -191,6 +191,15 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 
 -- Chat between the admin side and ONE distributor (a thread per distributor; distributors never see each other's threads).
 -- Messages are never edited or deleted (only read_at is set). kind 'call' rows are the call log shown inside the thread.
+-- Phones that can receive push notifications (Firebase token), with the user's per-event choices.
+CREATE TABLE IF NOT EXISTS push_tokens (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  prefs TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_tokens(user_id);
+
 CREATE TABLE IF NOT EXISTS messages (
   id SERIAL PRIMARY KEY,
   distributor_id INTEGER NOT NULL REFERENCES distributors(id),

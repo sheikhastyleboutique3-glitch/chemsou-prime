@@ -5,6 +5,7 @@ const EventEmitter = require('node:events');
 const { SCHEMA, TRANSITIONS } = require('./schema');
 const { createDb } = require('./db');
 const tzu = require('./tz');
+const { createPush } = require('./push');
 
 const scrypt = promisify(crypto.scrypt);
 
@@ -951,7 +952,7 @@ async function createCore(opts = {}) {
       : result === 'declined' ? `مكالمة ${kind} مرفوضة` : result === 'busy' ? `مكالمة ${kind} لم تتم (الطرف مشغول)` : `مكالمة ${kind} فائتة`;
     try {
       const row = await db.one('INSERT INTO messages(distributor_id,sender_user_id,kind,body,meta,created_at) VALUES ($1,$2,\'call\',$3,$4,$5) RETURNING *', [c.distributorId, c.callerId, body, JSON.stringify({ callId: c.id, video: c.video, result, seconds }), nowIso()]);
-      bus.emit('change', { type: 'chat', distributorId: c.distributorId, messageId: row.id, fromUserId: c.callerId, fromRole: c.callerRole, fromName: c.callerName, text: body, call: true });
+      bus.emit('change', { type: 'chat', distributorId: c.distributorId, messageId: row.id, fromUserId: c.callerId, fromRole: c.callerRole, fromName: c.callerName, text: body, call: true, callId: c.id });
     } catch (e) { console.error('call log failed:', e.message); }
   }
   async function finish(c, result, notify = []) {
@@ -1033,6 +1034,50 @@ async function createCore(opts = {}) {
     iceCache = { at: value.turn ? Date.now() : Date.now() - 5 * 3600 * 1000, value }; // retry a failed lookup after an hour
     return value;
   };
+
+  // ---------- push notifications (Firebase) ----------
+  const push = createPush({ db, env: opts.env || process.env, fetchFn: opts.fetch || fetch });
+  core.pushEnabled = () => push.enabled;
+  core.pushRegister = async (user, token, prefs) => {
+    token = String(token || ''); if (token.length < 20 || token.length > 4096) throw new AppError('BAD_INPUT', 'رمز الإشعارات غير صالح');
+    const p = JSON.stringify(Object.fromEntries(Object.entries(prefs && typeof prefs === 'object' ? prefs : {}).filter(([k, v]) => /^[a-z_]{1,30}$/.test(k) && typeof v === 'boolean')));
+    await db.query(`INSERT INTO push_tokens(token,user_id,prefs,updated_at) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id, prefs=EXCLUDED.prefs, updated_at=EXCLUDED.updated_at`, [token, user.id, p, nowIso()]);
+    return { ok: true, enabled: push.enabled };
+  };
+  core.pushUnregister = async (user, token) => { await db.query('DELETE FROM push_tokens WHERE token=$1 AND user_id=$2', [String(token || ''), user.id]); return { ok: true }; };
+  // A call that is ringing for this user right now (the phone was closed when the live "incoming" event was sent).
+  core.callPending = async (user) => {
+    for (const c of calls.values()) if (c.state === 'ringing' && c.calleeIds.includes(user.id) && !c.declined.has(user.id)) return { call: callView(c) };
+    return { call: null };
+  };
+  const userIdsOf = async (distributorId) => (await db.query('SELECT id FROM users WHERE distributor_id=$1 AND active', [distributorId])).map((r) => r.id);
+  // Turn live events into pushes. Failures never affect the business action.
+  bus.on('change', (e) => {
+    (async () => {
+      if (!push.enabled) return;
+      if (e.type === 'call' && e.event === 'incoming') {
+        await push.send(e.toUsers, { title: `مكالمة ${e.video ? 'فيديو' : 'صوتية'} من ${e.fromName}`, body: 'اضغط للرد', channel: 'cp-calls', kind: 'call', tag: `call|${e.callId}`, ttl: 40, url: e.distributorId ? `#/chat/${e.distributorId}` : '#/chat', data: { callId: e.callId } });
+      } else if (e.type === 'chat') {
+        const toAdmins = e.fromRole !== 'ADMIN';
+        const to = toAdmins ? (await adminIds()).filter((id) => id !== e.fromUserId) : await userIdsOf(e.distributorId);
+        const url = toAdmins ? `#/chat/${e.distributorId}` : '#/chat';
+        if (e.call) { if (/فائتة/.test(e.text)) await push.send(to, { title: 'مكالمة فائتة', body: e.fromName, pref: 'calls', kind: 'chat', tag: `call|${e.callId}`, url }); }
+        else await push.send(to, { title: e.fromName, body: e.text, pref: 'chat', kind: 'chat', tag: `chat|${e.distributorId}`, url });
+      } else if (e.type === 'parcel' && ['DELIVERED', 'CANCELLED', 'RETURN_DECLARED'].includes(e.action)) {
+        const w = { DELIVERED: ['delivered', 'تم توصيل'], CANCELLED: ['cancelled', 'تم إلغاء'], RETURN_DECLARED: ['returned', 'مرتجع معلن:'] }[e.action];
+        await push.send(await adminIds(), { title: `${e.distributorName}: ${w[1]} طرد`, body: e.tracking, pref: w[0], kind: 'parcel', tag: `${w[0]}|${e.distributorName}`, url: `#/search/${encodeURIComponent(e.tracking)}` });
+      } else if (e.type === 'assigned' && e.distributorId) {
+        await push.send(await userIdsOf(e.distributorId), { title: 'طرود جديدة', body: `أُسند إليك ${e.count} طرد`, pref: 'assigned', kind: 'parcel', tag: 'assigned', url: '#/' });
+      } else if (e.type === 'unassigned' && e.distributorId) {
+        await push.send(await userIdsOf(e.distributorId), { title: 'طرد أُعيد للمستودع', body: `الطرد ${e.tracking} لم يعد في عهدتك`, pref: 'unassigned', kind: 'parcel', tag: `unassigned|${e.tracking}`, url: '#/' });
+      } else if (e.type === 'parcel' && e.action === 'CORRECTED' && e.distributorId) {
+        await push.send(await userIdsOf(e.distributorId), { title: 'تعديل من المدير', body: `عدّل المدير عملية على الطرد ${e.tracking}`, pref: 'corrected', kind: 'parcel', tag: `corrected|${e.tracking}`, url: `#/p/${encodeURIComponent(e.tracking)}` });
+      } else if (e.type === 'returns_received' && e.distributorId) {
+        await push.send(await userIdsOf(e.distributorId), { title: 'تم استلام مرتجعاتك', body: `استلم المستودع ${e.count} طرد منك`, pref: 'returns_received', kind: 'parcel', tag: 'returns_received', url: '#/history' });
+      }
+    })().catch((err) => console.error('push dispatch failed:', err.message));
+  });
 
   // ---------- admin queries ----------
   core.dashboard = async () => {
