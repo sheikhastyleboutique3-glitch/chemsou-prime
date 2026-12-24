@@ -18,6 +18,8 @@ services:
         sync: false
       - key: FCM_SERVICE_ACCOUNT
         sync: false
+      - key: CHAT_FILES_MAX_MB
+        value: "250"
       - key: CF_TURN_KEY_ID
         sync: false
       - key: CF_TURN_API_TOKEN

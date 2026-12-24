@@ -929,6 +929,68 @@ async function createCore(opts = {}) {
     bus.emit('change', { type: 'chat', distributorId: id, messageId: m.id, fromUserId: user.id, fromRole: user.role, fromName: user.displayName, text: preview(text) });
     return m;
   };
+  // ---------- chat attachments: photo, voice message, file ----------
+  const FILE_LIMITS = { image: 3 * 1024 * 1024, voice: 3 * 1024 * 1024, file: 8 * 1024 * 1024 };
+  const QUOTA = (+((opts.env || process.env).CHAT_FILES_MAX_MB) || 250) * 1024 * 1024;
+  // file type from its first bytes (magic numbers): what the phone says is never trusted
+  function sniff(b) {
+    const s = (o, str) => b.length >= o + str.length && b.toString('latin1', o, o + str.length) === str;
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return ['image', 'image/jpeg', 'jpg'];
+    if (s(0, '\x89PNG\r\n\x1a\n')) return ['image', 'image/png', 'png'];
+    if (s(0, 'GIF87a') || s(0, 'GIF89a')) return ['image', 'image/gif', 'gif'];
+    if (s(0, 'RIFF') && s(8, 'WEBP')) return ['image', 'image/webp', 'webp'];
+    if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return ['voice', 'audio/webm', 'webm'];
+    if (s(0, 'OggS')) return ['voice', 'audio/ogg', 'ogg'];
+    if (s(4, 'ftyp')) return ['voice', 'audio/mp4', 'm4a'];
+    if (s(0, 'ID3') || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0)) return ['voice', 'audio/mpeg', 'mp3'];
+    if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return ['voice', 'audio/aac', 'aac'];
+    if (s(0, 'RIFF') && s(8, 'WAVE')) return ['voice', 'audio/wav', 'wav'];
+    if (s(0, '%PDF-')) return ['file', 'application/pdf', 'pdf'];
+    if (s(0, 'PK\x03\x04')) return ['file', 'application/zip', 'zip']; // docx / xlsx are zip files
+    if (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return ['file', 'application/x-ole-storage', 'doc'];
+    if (b.length && !b.includes(0)) { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return ['file', 'text/plain; charset=utf-8', 'txt']; } catch { /* not text */ } }
+    return null;
+  }
+  const cleanName = (n, ext) => { n = String(n || '').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, '_').trim().slice(0, 120); return n || `file.${ext}`; };
+  const fmtDur = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  /** kind: 'image' | 'voice' | 'file' (what the user picked); the bytes must agree. */
+  core.chatSendFile = async (user, rawId, { kind, name, caption, duration } = {}, data) => {
+    const id = await threadId(user, rawId);
+    if (!Buffer.isBuffer(data) || !data.length) throw new AppError('BAD_INPUT', 'الملف فارغ');
+    if (!FILE_LIMITS[kind]) throw new AppError('BAD_INPUT', 'نوع غير معروف');
+    const t = sniff(data);
+    if (!t) throw new AppError('BAD_FILE', 'نوع الملف غير مدعوم. المسموح: صور، تسجيل صوتي، PDF، Word، Excel، نص');
+    if (t[0] !== kind && !(kind === 'file' && t[0] !== 'voice')) throw new AppError('BAD_FILE', kind === 'image' ? 'هذا الملف ليس صورة' : kind === 'voice' ? 'هذا ليس تسجيلاً صوتياً' : 'نوع الملف غير مدعوم');
+    if (data.length > FILE_LIMITS[kind]) throw new AppError('TOO_BIG', `الملف كبير جداً (الحد ${Math.round(FILE_LIMITS[kind] / 1048576)} ميغابايت)`, 413);
+    const now = Date.now(); const log = (sendLog.get(user.id) || []).filter((x) => now - x < 60000);
+    if (log.length >= 30) throw new AppError('RATE_LIMIT', 'رسائل كثيرة بسرعة. انتظر قليلاً.', 429);
+    const used = +(await db.one('SELECT COALESCE(SUM(size),0)::bigint n FROM chat_files')).n;
+    if (used + data.length > QUOTA) throw new AppError('QUOTA', 'امتلأت مساحة مرفقات الدردشة. أبلغ المدير.', 507);
+    const dist = await db.one('SELECT active FROM distributors WHERE id=$1', [id]);
+    if (isAdmin(user) && !dist.active) throw new AppError('INACTIVE', 'حساب الموزع غير مفعّل');
+    log.push(now); sendLog.set(user.id, log);
+    const realKind = kind === 'file' ? 'file' : t[0];
+    const fname = cleanName(name, t[2]);
+    const dur = realKind === 'voice' ? Math.max(0, Math.min(3600, Math.round(+duration || 0))) : null;
+    const cap = String(caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, 1000);
+    const body = realKind === 'image' ? (cap || 'صورة') : realKind === 'voice' ? `رسالة صوتية${dur ? ` (${fmtDur(dur)})` : ''}` : fname;
+    const m = await db.tx(async (c) => {
+      const f = await c.one('INSERT INTO chat_files(distributor_id,uploader_id,mime,name,size,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [id, user.id, t[1], fname, data.length, data, nowIso()]);
+      const meta = { fileId: f.id, mime: t[1], name: fname, size: data.length, ...(dur != null ? { duration: dur } : {}), ...(realKind === 'image' && cap ? { caption: cap } : {}) };
+      return c.one("INSERT INTO messages(distributor_id,sender_user_id,kind,body,meta,created_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *", [id, user.id, realKind, body, JSON.stringify(meta), nowIso()]);
+    });
+    const out = msgRow({ ...m, role: user.role, name: user.displayName });
+    const label = realKind === 'image' ? `📷 ${cap ? preview(cap) : 'صورة'}` : realKind === 'voice' ? `🎤 ${body}` : `📎 ${fname}`;
+    bus.emit('change', { type: 'chat', distributorId: id, messageId: out.id, fromUserId: user.id, fromRole: user.role, fromName: user.displayName, text: label });
+    return out;
+  };
+  core.chatFile = async (user, fileId) => {
+    const f = await db.one('SELECT id, distributor_id, mime, name, size, data FROM chat_files WHERE id=$1', [+fileId || 0]);
+    if (!f) throw new AppError('NOT_FOUND', 'الملف غير موجود', 404);
+    if (user.role === 'DISTRIBUTOR' && f.distributor_id !== user.distributorId) { auditSafe(user.id, 'FOREIGN_CHAT_FILE_DENIED', { fileId: f.id }); throw new AppError('NOT_FOUND', 'الملف غير موجود', 404); }
+    return { ...f, data: Buffer.from(f.data) };
+  };
+  core.chatFilesUsage = async () => ({ usedBytes: +(await db.one('SELECT COALESCE(SUM(size),0)::bigint n FROM chat_files')).n, quotaBytes: QUOTA });
   core.chatRead = async (user, rawId) => {
     const id = await threadId(user, rawId);
     const r = await db.query(`UPDATE messages m SET read_at=$3 FROM users u WHERE u.id=m.sender_user_id AND m.distributor_id=$1 AND u.role=$2 AND m.read_at IS NULL RETURNING m.id`, [id, isAdmin(user) ? 'DISTRIBUTOR' : 'ADMIN', nowIso()]);

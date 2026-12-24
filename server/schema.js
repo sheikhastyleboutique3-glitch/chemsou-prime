@@ -204,13 +204,32 @@ CREATE TABLE IF NOT EXISTS messages (
   id SERIAL PRIMARY KEY,
   distributor_id INTEGER NOT NULL REFERENCES distributors(id),
   sender_user_id INTEGER NOT NULL REFERENCES users(id),
-  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text','call')),
+  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text','call','image','voice','file')),
   body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
   meta TEXT,
   created_at TEXT NOT NULL,
   read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(distributor_id, id);
+-- older databases: allow the attachment kinds (photo, voice message, file)
+DO $cp$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'messages_kind_check' AND pg_get_constraintdef(oid) LIKE '%voice%') THEN
+    ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_kind_check;
+    ALTER TABLE messages ADD CONSTRAINT messages_kind_check CHECK (kind IN ('text','call','image','voice','file'));
+  END IF;
+END $cp$;
+-- Chat attachments (photos, voice messages, files), stored in the database (the free host has no lasting disk).
+-- Never edited; the type is decided by the server from the file's own bytes, not from what the phone claims.
+CREATE TABLE IF NOT EXISTS chat_files (
+  id SERIAL PRIMARY KEY,
+  distributor_id INTEGER NOT NULL REFERENCES distributors(id),
+  uploader_id INTEGER NOT NULL REFERENCES users(id),
+  mime TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  data BYTEA NOT NULL,
+  created_at TEXT NOT NULL
+);
 CREATE OR REPLACE FUNCTION cp_message_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'messages cannot be deleted'; END IF;
