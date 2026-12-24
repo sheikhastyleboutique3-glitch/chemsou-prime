@@ -11,6 +11,7 @@ import { notificationsCard, notificationPrompt } from './notify.js';
 import { quickCard } from './quick.js';
 import { callsCard, startCall } from './rtc.js';
 import { icon } from './icons.js';
+import { barcodeButton } from './labels.js';
 import { pushCard } from './push.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -333,6 +334,7 @@ function parcelCard(d, reload) {
     row('المسؤول الحالي', d.responsible), row('آخر موزع', d.lastDistributor), row('الموقع الحالي', { WAREHOUSE: 'المستودع', DISTRIBUTOR: 'عهدة الموزع', CUSTOMER: 'سُلّم للزبون', UNKNOWN: 'غير معروف' }[d.custody]),
     row('تاريخ التسجيل', fmt(d.registeredAt)), row('تاريخ الإسناد', fmt(d.assignedAt)), row('تاريخ التوصيل', fmt(d.deliveredAt)), row('تاريخ الإلغاء', fmt(d.cancelledAt)), row('تاريخ إعلان المرتجع', fmt(d.returnDeclaredAt)), row('تاريخ الاستلام الفعلي', fmt(d.receivedAt))),
     h('div', { class: 'row gap wrap' },
+      barcodeButton(d.tracking, 'btn primary'),
       h('button', { class: 'btn', onClick: () => { sessionStorage.setItem('cp_label_queue', JSON.stringify([d.tracking])); location.hash = '#/labels'; } }, '🏷️ طباعة ملصق'),
       d.status === 'ASSIGNED' ? h('button', { class: 'btn', onClick: async () => { if (await confirmBox('تراجع عن الإسناد', 'سيعود الطرد إلى المستودع.')) act(() => post('/api/admin/unassign', { tracking: d.tracking })); } }, 'تراجع عن الإسناد') : null,
       ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING', 'IN_WAREHOUSE', 'RETURNED_TO_WAREHOUSE'].includes(d.status) ? h('button', { class: 'btn bad', onClick: async () => { const n = await askNote('تحديد كغير محسوم'); if (n !== undefined) act(() => post('/api/admin/unaccounted', { trackingNumbers: [d.tracking], note: n })); } }, 'تحديد كغير محسوم') : null,

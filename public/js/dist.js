@@ -3,6 +3,7 @@ import { get, post, NetError, ApiError, enqueue, newOpKey, queued, rejected, cle
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { bulk, bulkSection, addToSelection } from './bulk.js';
+import { barcodeButton } from './labels.js';
 import { notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -131,7 +132,7 @@ export async function parcelView(root, tn) {
     holder.append(
       h('div', { class: 'card' },
         h('div', { class: 'mono big-tn' }, p.tracking), h('div', { class: 'row gap' }, statusBadge(p.status), p.offline ? h('span', { class: 'badge' }, 'نسخة محفوظة') : null),
-        h('div', { class: 'muted' }, 'تاريخ الإسناد: ', fmt(p.assignedAt))),
+        h('div', { class: 'muted' }, 'تاريخ الإسناد: ', fmt(p.assignedAt)), h('div', { class: 'row gap wrap' }, barcodeButton(p.tracking, 'btn small'))),
       pending ? h('div', { class: 'notice warn' }, `⏳ عملية "${actionLabel(pending.action)}" بانتظار المزامنة وغير محفوظة في الخادم بعد.`) : null,
       !pending && acts.length ? h('div', { class: 'actions' },
         acts.includes('DELIVERED') ? h('button', { class: 'btn big good', onClick: () => act('DELIVERED', 'تم التوصيل — ملاحظة اختيارية') }, '✅ تم التوصيل', h('small', null, 'DELIVERED')) : null,

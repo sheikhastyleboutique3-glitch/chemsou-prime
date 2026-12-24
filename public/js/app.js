@@ -110,7 +110,7 @@ async function route() {
   if (!state.user || state.user.mustChangePassword) return;
   view?.dispose?.(); view = null; resetScanHandlers();
   const hash = location.hash.replace(/^#\/?/, '');
-  if (backBtn) backBtn.hidden = hash === '';
+  if (backBtn) { backBtn.hidden = hash === ''; backBtn.closest('.top')?.classList.toggle('has-back', hash !== ''); }
   const routes = ROUTES[state.user.role];
   let m, fn;
   for (const [re, f] of routes) { if ((m = re.exec(hash))) { fn = f; break; } }

@@ -1,4 +1,5 @@
-import { h, clear, toast, beep } from './util.js';
+import { h, clear, toast, beep, modal, state } from './util.js';
+import { icon } from './icons.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { saveFile } from './files.js';
 import { labelsToPdf } from './pdf.js';
@@ -140,3 +141,28 @@ export async function labelsView(root) {
   const release = pushScanHandler((code) => { const t = toLatinTracking(code); if (add(t)) { beep('ok'); toast(`أضيف ${t}`, 'ok'); } else beep('dup'); });
   return { dispose: release };
 }
+
+// ---------- show / export the barcode of one parcel ----------
+const canvasBlob = (c) => new Promise((res) => c.toBlob(res, 'image/png'));
+const safeName = (t) => t.replace(/[^A-Za-z0-9._-]/g, '_');
+/** Large barcode + QR of a parcel on screen (can be scanned from the phone), saved as an image, or sent to label printing. */
+export async function showBarcode(tracking) {
+  let bw; try { bw = await loadBwip(); } catch (e) { toast(e.message, 'err'); return; }
+  let type = localStorage.getItem('cp_barcode_view') || 'code128';
+  const img = h('img', { class: 'barcode-img', alt: tracking });
+  const draw = async () => { try { img.src = (await makeLabelCanvas(bw, tracking, { type, widthDots: 576 })).toDataURL('image/png'); } catch (e) { toast(e.message, 'err'); } };
+  const tabs = h('div', { class: 'chips' });
+  const paintTabs = () => clear(tabs).append(...[['code128', 'باركود'], ['qr', 'QR'], ['both', 'الاثنان']].map(([v, l]) =>
+    h('button', { type: 'button', class: `chip ${v === type ? 'on' : ''}`, onClick: () => { type = v; localStorage.setItem('cp_barcode_view', v); paintTabs(); draw(); } }, l)));
+  paintTabs(); await draw();
+  const actions = [{ label: 'حفظ الصورة', value: 'png', cls: 'primary' }];
+  if (state.user?.role === 'ADMIN') actions.push({ label: 'طباعة ملصق', value: 'print' });
+  actions.push({ label: 'إغلاق', value: null });
+  // keep the screen bright enough to scan it from another phone/scanner: white card regardless of the dark theme
+  const v = await modal('باركود الطرد', h('div', { class: 'barcode-box' }, tabs, h('div', { class: 'barcode-paper' }, img), h('p', { class: 'muted small' }, 'يمكن مسحه مباشرة من الشاشة بقارئ أو بكاميرا هاتف آخر.')), actions, { cls: 'barcode-sheet' });
+  if (v === 'png') {
+    const c = await makeLabelCanvas(bw, tracking, { type, widthDots: 576 });
+    await saveFile(`barcode-${safeName(tracking)}.png`, await canvasBlob(c), 'image/png');
+  } else if (v === 'print') { sessionStorage.setItem('cp_label_queue', JSON.stringify([tracking])); location.hash = '#/labels'; }
+}
+export const barcodeButton = (tracking, cls = 'btn') => h('button', { class: cls, type: 'button', onClick: () => showBarcode(tracking) }, icon('barcode'), 'عرض الباركود');
