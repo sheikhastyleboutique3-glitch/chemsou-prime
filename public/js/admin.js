@@ -1,4 +1,4 @@
-import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmWithPassword, debounce, beep } from './util.js';
+import { h, clear, state, toast, fmt, statusBadge, EVENT_AR, STATUS, askNote, modal, confirmBox, confirmAction, debounce, beep } from './util.js';
 import { get, post, patch, put, NetError } from './api.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
@@ -92,9 +92,9 @@ export async function distributorView(root, id) {
         h('button', { class: 'btn', onClick: async () => { const v = await promptText('تعديل اسم المستخدم', d.username); if (v) { try { await patch(`/api/admin/distributors/${id}`, { username: v }); toast('تم تعديل اسم المستخدم', 'ok'); load(); } catch (e) { toast(errMsg(e), 'err'); } } } }, 'تعديل اسم المستخدم'),
         h('button', { class: 'btn bad', onClick: async () => {
           if (d.custody || d.unaccounted) return toast(`لا يمكن حذف الموزع: عنده ${d.custody + d.unaccounted} طرد. استلمها أولاً.`, 'err', 5000);
-          const r = await confirmWithPassword(`حذف الموزع ${d.name}`, 'سيتم حذف الحساب وإيقاف دخوله فوراً. يبقى اسمه في سجل الطرود القديمة.', { needReason: false, okLabel: '🗑 حذف الموزع' });
+          const r = await confirmAction(`حذف الموزع ${d.name}`, 'سيتم حذف الحساب وإيقاف دخوله فوراً. يبقى اسمه في سجل الطرود القديمة.', { okLabel: '🗑 حذف الموزع' });
           if (!r) return;
-          try { await post(`/api/admin/distributors/${id}/delete`, { password: r.password }); toast('تم حذف الموزع', 'ok'); location.hash = '#/distributors'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🗑 حذف الموزع'),
+          try { await post(`/api/admin/distributors/${id}/delete`, {}); toast('تم حذف الموزع', 'ok'); location.hash = '#/distributors'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🗑 حذف الموزع'),
         h('button', { class: 'btn', onClick: async () => { if (await confirmBox('إعادة تعيين كلمة المرور', 'سيتم إنشاء كلمة مرور مؤقتة جديدة وإنهاء جلساته.')) { const r = await post(`/api/admin/distributors/${id}/reset-password`); await showPassword(d.name, d.username, r.newPassword); } } }, 'إعادة تعيين كلمة المرور')),
       h('h3', null, `الطرود في العهدة (${parcels.length})`),
       parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);

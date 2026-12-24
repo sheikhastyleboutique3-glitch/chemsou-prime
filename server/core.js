@@ -199,6 +199,7 @@ async function createCore(opts = {}) {
     auditSafe(user.id, 'PASSWORD_CHANGED', {}, ip);
   };
   // Admin password re-check for destructive actions (delete / edit operations, delete distributors and sessions).
+  const mustBeAdmin = (u) => { if (u?.role !== 'ADMIN') throw new AppError('FORBIDDEN', 'غير مصرّح', 403); };
   core.checkAdminPassword = async (admin, pw, ip) => {
     const row = await db.one("SELECT password_hash FROM users WHERE id=$1 AND role='ADMIN'", [admin?.id]);
     if (!row || !(await verifyPassword(String(pw ?? ''), row.password_hash))) {
@@ -206,7 +207,8 @@ async function createCore(opts = {}) {
       throw new AppError('BAD_PASSWORD', 'كلمة مرور المدير غير صحيحة', 403); // not 401: that would log the admin out
     }
   };
-  const needReason = (r) => { r = String(r ?? '').trim().slice(0, 300); if (r.length < 2) throw new AppError('BAD_INPUT', 'اكتب سبب الحذف أو التعديل'); return r; };
+  // The admin confirms in a window (no password, no reason needed); the action stays in the audit log with who / when.
+  const needReason = (r) => { r = String(r ?? '').trim().slice(0, 300); return r.length >= 2 ? r : 'بقرار المدير'; };
   core.createAdmin = async (username, password, displayName = 'المدير', mustChange = false) => {
     checkPasswordStrength(password);
     await db.query("INSERT INTO users(username,display_name,password_hash,role,must_change_password,created_at) VALUES ($1,$2,$3,'ADMIN',$4,$5)",
@@ -268,7 +270,7 @@ async function createCore(opts = {}) {
   };
   // Delete a distributor: allowed only when nothing is left in their custody. Their name stays in old parcel history.
   core.deleteDistributor = async (admin, id, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     return tx(async (c, emit) => {
       const d = await c.one('SELECT * FROM distributors WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id]);
       if (!d) throw new AppError('NOT_FOUND', 'الموزع غير موجود', 404);
@@ -475,7 +477,7 @@ async function createCore(opts = {}) {
   core.listSessions = async ({ includeHidden = false } = {}) => (await db.query(`${SESSION_SELECT} ${includeHidden ? '' : 'WHERE s.hidden_at IS NULL'} ORDER BY s.number DESC LIMIT 400`))
     .map((r) => ({ ...sessionRow(r), hidden: !!r.hidden_at, hiddenReason: r.hidden_reason, reconciled: r.z_report ? JSON.parse(r.z_report).reconciled : null }));
   core.hideSession = async (admin, id, hidden, reason, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     const why = hidden ? needReason(reason) : null;
     await tx(async (c, emit) => {
       const r = await c.one('SELECT * FROM work_sessions WHERE id=$1 FOR UPDATE', [id]);
@@ -489,7 +491,7 @@ async function createCore(opts = {}) {
   };
   // Permanent deletion is allowed only for a session with no (live) operation in it, e.g. one opened by mistake.
   core.deleteSession = async (admin, id, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     return tx(async (c, emit) => {
       const r = await c.one('SELECT * FROM work_sessions WHERE id=$1 FOR UPDATE', [id]);
       if (!r) throw new AppError('NOT_FOUND', 'الجلسة غير موجودة', 404);
@@ -788,7 +790,7 @@ async function createCore(opts = {}) {
   }
   const parcelTn = async (c, id) => (await c.one('SELECT tracking_number FROM parcels WHERE id=$1', [id])).tracking_number;
   core.voidEvent = async (admin, eventId, reason, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     const why = needReason(reason);
     return tx(async (c, emit) => {
       const ev = await voidInTx(c, admin, +eventId, why);
@@ -799,7 +801,7 @@ async function createCore(opts = {}) {
     });
   };
   core.restoreEvent = async (admin, eventId, reason, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     const why = needReason(reason);
     return tx(async (c, emit) => {
       const ev = await c.one('SELECT * FROM parcel_events WHERE id=$1', [+eventId]);
@@ -820,7 +822,7 @@ async function createCore(opts = {}) {
   };
   // Edit = delete the distributor's operation and record the correct one in its place (by the admin, for that distributor).
   core.correctEvent = async (admin, eventId, action, note, reason, password, ip) => {
-    await core.checkAdminPassword(admin, password, ip);
+    mustBeAdmin(admin);
     const why = needReason(reason);
     const a = ACTIONS[action];
     if (!a) throw new AppError('BAD_ACTION', 'إجراء غير صالح');

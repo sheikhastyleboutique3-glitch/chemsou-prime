@@ -188,9 +188,8 @@ test('HTTP: distributors cannot delete or edit operations, sessions or distribut
       assert.equal((await h.call('POST', u, b)).status, 403, u);
     }
     const a = s.client(); await a.login('admin', 'Admin-Pass-123');
-    const bad = await a.call('POST', '/api/admin/events/1/void', { reason: 'test', password: 'wrong' });
-    assert.equal(bad.status, 403); assert.equal(bad.json.error.code, 'BAD_PASSWORD');
-    assert.equal((await a.call('GET', '/api/auth/me')).status, 200, 'a wrong confirmation password does not log the admin out');
+    const ok = await a.call('POST', '/api/admin/events/1/void', {}); // confirmation window only: no password, no reason
+    assert.notEqual(ok.status, 403); assert.notEqual(ok.json?.error?.code, 'BAD_PASSWORD');
   } finally { s.close(); }
 });
 

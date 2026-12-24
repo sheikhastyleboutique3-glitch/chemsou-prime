@@ -57,7 +57,7 @@ Other features: filtered search (status, distributor / warehouse, date range, te
 
 ## Corrections (admin)
 
-- **Delete / edit an operation:** on the parcel page or in a distributor's activity, the latest operation of a parcel can be deleted (🗑) or, for delivered / cancelled / return, replaced by the correct one (✏️). Earlier operations: delete the later ones first. Each requires the admin password and a reason. Deleted operations stay visible struck out and can be restored (↩). State, counters, reports and Z reports are rebuilt from the remaining operations; a closed Z report affected by a correction is marked «مُعدَّل» with its original numbers.
+- **Delete / edit an operation:** on the parcel page or in a distributor's activity, the latest operation of a parcel can be deleted (🗑) or, for delivered / cancelled / return, replaced by the correct one (✏️). Earlier operations: delete the later ones first. Each is confirmed in one window (red confirm / grey cancel), without password or reason; it is kept in the audit log. Deleted operations stay visible struck out and can be restored (↩). State, counters, reports and Z reports are rebuilt from the remaining operations; a closed Z report affected by a correction is marked «مُعدَّل» with its original numbers.
 - **Distributors:** edit name and username; delete a distributor once nothing is left in their custody (their name stays in history).
 - **Sessions:** the home screen shows counters for the open session only (starting from zero) plus parcels carried over. A session with no operations can be deleted; others can be hidden (and shown again).
 

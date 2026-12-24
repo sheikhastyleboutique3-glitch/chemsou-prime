@@ -275,3 +275,9 @@ html[dir="rtl"] .send-btn .ico { transform: scaleX(-1); }
 .img-viewer-bar { display: flex; gap: 10px; margin-top: 12px; }
 .attach-sheet .row.gap { flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
+/* confirm windows: two large, clearly coloured buttons side by side */
+.confirm-sheet > .row.gap { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.confirm-sheet .confirm-ok, .confirm-sheet .confirm-cancel { min-height: 50px; font-size: 1.02rem; font-weight: 700; }
+.btn.confirm-cancel { background: var(--chip); border-color: var(--line); color: var(--text); }
+.confirm-body p { margin: 0 0 6px; line-height: 1.6; }
