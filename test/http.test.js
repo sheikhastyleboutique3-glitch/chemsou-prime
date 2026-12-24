@@ -254,3 +254,28 @@ test('HTTP: chat and call routes need a login, respect threads, and signalling r
     sa.stop(); sH.stop(); sS.stop();
   } finally { s.close(); }
 });
+
+test('HTTP: chat file upload (raw bytes + custom header), safe download headers, CSRF and thread isolation', async () => {
+  const b = await boot();
+  try {
+    const h = b.client(); await h.login('hisham', 'hisham-pass-1234'); const s = b.client(); await s.login('shamsou', 'shamsou-pass-1234');
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(100, 7)]);
+    const up = (cookie, headers, body = png) => fetch(`${b.base}/api/chat/${b.dist.hisham.id}/files?kind=image&name=${encodeURIComponent('صورة.png')}`, { method: 'POST', headers: { cookie, ...headers }, body });
+    // without the custom header (what a cross-site form could send) -> refused
+    assert.equal((await up(h.cookie, { 'Content-Type': 'application/octet-stream' })).status, 415);
+    assert.equal((await up(h.cookie, { 'Content-Type': 'text/plain', 'X-CP-Upload': '1' })).status, 415);
+    const r = await up(h.cookie, { 'Content-Type': 'application/octet-stream', 'X-CP-Upload': '1' });
+    assert.equal(r.status, 201); const m = await r.json(); assert.equal(m.kind, 'image');
+    const g = await fetch(`${b.base}/api/chat/files/${m.meta.fileId}`, { headers: { cookie: h.cookie } });
+    assert.equal(g.status, 200); assert.equal(g.headers.get('content-type'), 'image/png'); assert.equal(g.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(g.headers.get('content-security-policy'), /sandbox/); assert.match(g.headers.get('content-disposition'), /^inline; .*filename\*=UTF-8''/);
+    assert.ok(Buffer.from(await g.arrayBuffer()).equals(png));
+    assert.equal((await fetch(`${b.base}/api/chat/files/${m.meta.fileId}`, { headers: { cookie: s.cookie } })).status, 404); // another distributor
+    assert.equal((await fetch(`${b.base}/api/chat/files/${m.meta.fileId}`)).status, 401);
+    // a document is always downloaded, never shown inline
+    const pdf = await fetch(`${b.base}/api/chat/${b.dist.hisham.id}/files?kind=file&name=a.pdf`, { method: 'POST', headers: { cookie: h.cookie, 'Content-Type': 'application/octet-stream', 'X-CP-Upload': '1' }, body: Buffer.from('%PDF-1.4 hello') });
+    const pm = await pdf.json(); const pg = await fetch(`${b.base}/api/chat/files/${pm.meta.fileId}`, { headers: { cookie: h.cookie } });
+    assert.match(pg.headers.get('content-disposition'), /^attachment/);
+    assert.equal((await h.call('GET', '/api/chat/files-usage')).status, 403);
+  } finally { b.close(); }
+});

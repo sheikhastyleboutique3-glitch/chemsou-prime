@@ -799,3 +799,37 @@ test('capital / small letters: same parcel whichever case is scanned; stored spe
   // the database itself refuses a second spelling
   await assert.rejects(() => core.db.query("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at) VALUES ('cp00ab9dz','IN_WAREHOUSE','WAREHOUSE','x','x')"));
 });
+
+test('chat attachments: photo / voice / file checked by their bytes, size and quota limits, only the thread can read them', async () => {
+  const w = await makeWorld('Africa/Algiers', { env: { CHAT_FILES_MAX_MB: '1' } });
+  const { core, admin, dist } = w; const H = dist.hisham.user, S = dist.shamsou.user;
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(200, 1)]);
+  const webm = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(300, 2)]);
+  const pdf = Buffer.from('%PDF-1.4\n' + 'x'.repeat(100));
+  const m1 = await core.chatSendFile(H, null, { kind: 'image', name: 'photo.png', caption: 'الطرد تالف' }, png);
+  assert.equal(m1.kind, 'image'); assert.equal(m1.body, 'الطرد تالف'); assert.equal(m1.meta.mime, 'image/png'); assert.equal(m1.meta.size, png.length);
+  const m2 = await core.chatSendFile(admin, dist.hisham.id, { kind: 'voice', duration: 75 }, webm);
+  assert.equal(m2.kind, 'voice'); assert.equal(m2.body, 'رسالة صوتية (1:15)'); assert.equal(m2.meta.duration, 75);
+  const m3 = await core.chatSendFile(H, null, { kind: 'file', name: '../../etc/فاتورة.pdf' }, pdf);
+  assert.equal(m3.kind, 'file'); assert.equal(m3.meta.mime, 'application/pdf'); assert.ok(!m3.meta.name.includes('/'));
+  // a photo / voice as a "file" keeps working; a file pretending to be a photo does not
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'image', name: 'x.png' }, pdf), /ليس صورة/);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'voice' }, png), /ليس تسجيلاً/);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'file', name: 'a.exe' }, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(50, 0)])), /غير مدعوم/);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'file', name: 'x.html' }, Buffer.from([0, 1, 2, 3])), /غير مدعوم/);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'image' }, Buffer.alloc(0)), /فارغ/);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'image' }, Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.alloc(3 * 1024 * 1024)])), /كبير جداً/);
+  // quota (1 MB in this test)
+  const big = Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(700 * 1024, 65)]);
+  await core.chatSendFile(H, null, { kind: 'file', name: 'a.pdf' }, big);
+  await assert.rejects(() => core.chatSendFile(H, null, { kind: 'file', name: 'b.pdf' }, big), /امتلأت/);
+  // reading: the thread's distributor and the admin yes, another distributor no
+  const f = await core.chatFile(H, m1.meta.fileId); assert.ok(f.data.equals(png)); assert.equal(f.mime, 'image/png');
+  assert.ok((await core.chatFile(admin, m2.meta.fileId)).data.equals(webm));
+  await assert.rejects(() => core.chatFile(S, m1.meta.fileId), /غير موجود/);
+  await assert.rejects(() => core.chatSendFile(S, dist.hisham.id, { kind: 'image' }, png), /غير مصرّح/);
+  // they appear in the thread, in order, and cannot be edited
+  const { messages } = await core.chatMessages(admin, dist.hisham.id);
+  assert.deepEqual(messages.map((m) => m.kind), ['image', 'voice', 'file', 'file']);
+  await assert.rejects(() => core.db.query("UPDATE messages SET body='x' WHERE id=$1", [m1.id]));
+});

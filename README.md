@@ -73,7 +73,8 @@ Android app only. After a password login the user can turn it on («حسابي»
 At login the app also shows a window when a newer APK exists («تحديث الآن» / «لاحقاً»); the choice for later logins (ask / once a day / automatic / never) is in «حسابي».
 
 ## Chat and voice / video calls
-- Admin <-> each distributor only (text chat; messages are never edited or deleted). Calls are logged in the conversation.
+- Admin <-> each distributor only; messages are never edited or deleted. Calls are logged in the conversation.
+- Text with emoji, photos (camera / gallery, shrunk to JPEG on the phone, max 3 MB), voice messages (up to 5 min) and files (PDF, Word, Excel, text; max 8 MB). The server checks each file's real type from its bytes, stores it in Postgres (`chat_files`), and serves it only to that conversation. Total space is capped by `CHAT_FILES_MAX_MB` (default 250, Neon free has 0.5 GB).
 - Calls use WebRTC over the internet (no phone credit). The server only relays small signalling messages; audio/video goes phone to phone.
 - For reliable calls on mobile networks set a free TURN service in Render env vars: `CF_TURN_KEY_ID` + `CF_TURN_API_TOKEN` (Cloudflare Realtime TURN) or `METERED_APP` + `METERED_API_KEY`. Without it only STUN is used and some networks fail. Admin > Settings > Calls shows the state.
 - Ringing works while the app is open or in the background; a fully closed app needs push notifications (not included).

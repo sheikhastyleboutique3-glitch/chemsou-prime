@@ -29,7 +29,9 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
 
   // CSRF defence in depth: SameSite=Strict cookie + mutating requests must be JSON (cross-site forms cannot send that without CORS preflight).
   app.use('/api', (req, res, next) => {
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.is('application/json')) return next(new AppError('BAD_CONTENT_TYPE', 'Content-Type must be application/json', 415));
+    // uploads are raw bytes; the custom header cannot be sent cross-site without a CORS preflight (which is refused)
+    const upload = req.method === 'POST' && /^\/chat\/\d+\/files$/.test(req.path) && req.get('X-CP-Upload') === '1' && req.is('application/octet-stream');
+    if (!upload && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !req.is('application/json')) return next(new AppError('BAD_CONTENT_TYPE', 'Content-Type must be application/json', 415));
     res.set('Cache-Control', 'no-store');
     next();
   });
@@ -106,6 +108,21 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   app.get('/api/chat/unread', needUser, async (req, res) => res.json(await core.chatUnread(req.user)));
   app.get('/api/chat/:id/messages', needUser, async (req, res) => res.json(await core.chatMessages(req.user, req.params.id, { after: req.query.after, before: req.query.before, limit: req.query.limit })));
   app.post('/api/chat/:id/messages', needUser, async (req, res) => res.status(201).json(await core.chatSend(req.user, req.params.id, req.body?.body)));
+  app.post('/api/chat/:id/files', needUser, express.raw({ type: 'application/octet-stream', limit: '9mb' }), async (req, res) => {
+    const q = req.query; const dec = (v) => { try { return decodeURIComponent(String(v ?? '')); } catch { return ''; } };
+    res.status(201).json(await core.chatSendFile(req.user, req.params.id, { kind: String(q.kind || ''), name: dec(q.name), caption: dec(q.caption), duration: q.duration }, req.body));
+  });
+  app.get('/api/chat/files/:fid', needUser, async (req, res) => {
+    const f = await core.chatFile(req.user, req.params.fid);
+    const inline = /^(image|audio)\//.test(f.mime);
+    res.set({
+      'Content-Type': f.mime, 'Content-Length': String(f.data.length), 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=31536000, immutable',
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="file"; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+    });
+    res.end(f.data);
+  });
+  app.get('/api/chat/files-usage', needUser, async (req, res) => { if (req.user.role !== 'ADMIN') throw new AppError('FORBIDDEN', 'غير مصرّح', 403); res.json(await core.chatFilesUsage()); });
   app.post('/api/chat/:id/read', needUser, async (req, res) => res.json(await core.chatRead(req.user, req.params.id)));
   app.post('/api/push/register', needUser, async (req, res) => res.json(await core.pushRegister(req.user, req.body?.token, req.body?.prefs)));
   app.post('/api/push/unregister', needUser, async (req, res) => res.json(await core.pushUnregister(req.user, req.body?.token)));
