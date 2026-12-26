@@ -845,3 +845,26 @@ test('admin confirmations: delete / restore / hide need no password and no reaso
   await assert.rejects(() => core.voidEvent(dist.hisham.user, ev, '', undefined), (e) => e.status === 403);
   await assert.rejects(() => core.deleteDistributor(dist.hisham.user, dist.ayoub.id), (e) => e.status === 403);
 });
+
+test('tracking format: new parcels must be yal-XX00XX (any letter case); existing parcels in other formats keep working', async () => {
+  // plain numbers exist from before the rule (created with the check off), then the rule is switched on for the same data
+  const old = await makeWorld('Africa/Algiers', { trackingFormat: 'any' });
+  await old.core.registerParcels(old.admin, ['000000000123']);
+  const w = await makeWorld('Africa/Algiers', { trackingFormat: 'strict' }); const { core, admin, dist } = w;
+  const good = ['yal-LR78WA', 'YAL-lr78wa', 'Yal-aa11aa'];
+  const r = await core.registerParcels(admin, [good[0], 'yal-LR78W', 'yal-LR7WA8', 'yal-1R78WA', 'LR78WA', 'yal_LR78WA', 'yal-LR78WAA', ' yal-lr78wb ', '000000000123', '123456', 'CP00000030DZ', 'yal-LR78WA ']);
+  assert.equal(r.registered, 2, JSON.stringify(r.results)); // yal-LR78WA and yal-lr78wb (spaces around are trimmed)
+  const rej = r.results.filter((x) => x.result === 'INVALID').map((x) => x.tracking);
+  assert.deepEqual(rej, ['yal-LR78W', 'yal-LR7WA8', 'yal-1R78WA', 'LR78WA', 'yal_LR78WA', 'yal-LR78WAA', '000000000123', '123456', 'CP00000030DZ']);
+  assert.ok(r.results.filter((x) => x.result === 'INVALID').every((x) => /yal-XX00XX/.test(x.message) || /غير صالح/.test(x.message)));
+  // another letter case of a parcel that exists is the same parcel (duplicate), not a new one
+  const r2 = await core.registerParcels(admin, [good[1], good[2]]); assert.equal(r2.duplicates, 1); assert.equal(r2.registered, 1);
+  // direct assign (auto-register) obeys the rule too; assigning an in-warehouse parcel does not need a new check
+  const a = await core.assign(admin, dist.hisham.id, ['yal-LR78WA', 'zz-bad-1', 'yal-QQ11QQ'], { autoRegister: true });
+  assert.deepEqual(a.results.map((x) => x.result), ['ASSIGNED', 'INVALID', 'ASSIGNED']); assert.match(a.results[1].message, /yal-XX00XX/);
+  // unknown / old format codes are still looked up normally (no crash, no "invalid format" blocking old data)
+  await assert.rejects(() => core.parcelDetail('000000000123'), /غير معروف/);
+  // a parcel that already exists in an old format can still be taken in again after deletion (only NEW numbers are checked)
+  const ex = await w.core.db.query("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at,removed) VALUES ('OLD-777','IN_WAREHOUSE','WAREHOUSE','x','x',TRUE) RETURNING id");
+  const back = await core.registerParcels(admin, ['OLD-777']); assert.equal(back.registered, 1);
+});

@@ -12,7 +12,7 @@ fs.mkdirSync(dir, { recursive: true });
 const file = path.join(dir, 'pg');
 if (fs.existsSync(file)) { console.error(`Refusing to overwrite ${file}`); process.exit(1); }
 (async () => {
-const core = await createCore({ dataDir: file });
+const core = await createCore({ dataDir: file, trackingFormat: 'any' }); // demo data uses plain numbers
 await core.createAdmin('admin', 'Admin-Pass-123', 'المدير');
 const admin = await core.userByToken((await core.login('admin', 'Admin-Pass-123', 'demo')).token);
 const ids = {};

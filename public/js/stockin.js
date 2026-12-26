@@ -24,7 +24,7 @@ export async function stockinView(root) {
       const it = r.results[0]; S.log.unshift(it);
       if (it.result === 'REGISTERED') { S.added++; paint(); return { kind: 'ok', message: 'أُدخل للمستودع' }; }
       if (it.result === 'DUPLICATE') { S.duplicates++; paint(); return { kind: 'dup', message: it.message || 'موجود مسبقاً' }; }
-      S.errors++; paint(); return { kind: 'err', message: 'رقم تتبع غير صالح' };
+      S.errors++; paint(); return { kind: 'err', message: it.message || 'رقم تتبع غير صالح' };
     } catch (e) {
       S.errors++; const message = e instanceof NetError ? 'لا يوجد اتصال — لم يُسجَّل' : e.message;
       S.log.unshift({ tracking: code, result: 'ERROR', message }); paint(); return { kind: 'err', message };
@@ -45,7 +45,8 @@ export async function stockinView(root) {
       try {
         const r = await post('/api/admin/parcels/register', { trackingNumbers: list });
         S.scanned += list.length; S.added += r.registered; S.duplicates += r.duplicates; S.errors += r.invalid; S.log.unshift(...r.results.reverse()); paint(); paste.value = '';
-        toast(`أُدخل ${r.registered} طرد، موجود مسبقاً ${r.duplicates}، غير صالح ${r.invalid}`, 'ok', 5000);
+        const bad = r.results.filter((x) => x.result === 'INVALID').map((x) => x.tracking);
+        toast(`أُدخل ${r.registered} طرد، موجود مسبقاً ${r.duplicates}، مرفوض ${r.invalid}${bad.length ? ` (الصيغة المقبولة yal-XX00XX): ${bad.slice(0, 3).join('، ')}${bad.length > 3 ? '…' : ''}` : ''}`, r.invalid ? 'warn' : 'ok', 7000);
       } catch (e) { toast(e.message, 'err'); }
     } }, 'إدخال القائمة'),
     h('div', { class: 'row gap wrap' },

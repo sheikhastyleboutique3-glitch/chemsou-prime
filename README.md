@@ -88,6 +88,9 @@ Firebase Cloud Messaging, Android APK only. Setup (one time):
 4. Install the new APK and open it once; allow notifications. Admin > Settings shows the state.
 Pushed: incoming calls (loud ring channel `cp-calls`, 40 s life; a missed call replaces the ring in the tray), chat messages, and the parcel events chosen in each user's notification settings. While the app is open the live connection shows them instead (no duplicates). Not included: a full-screen call screen over the lock screen, iOS, browser push.
 
+## Tracking number format
+New parcels (taken into the warehouse, or auto-registered by direct assignment) must look like `yal-XX00XX`: `yal-`, two letters, two digits, two letters, capital or small (`yal-LR78WA` = `YAL-lr78wa`). Anything else is refused with a message and nothing is created. Parcels that already exist in another format keep working everywhere (search, scan, assign, receive, deliver). `TRACKING_FORMAT=any` in the environment turns the check off (tests / emergencies).
+
 ## Status model
 
 | Status | Meaning | Physical custody |
