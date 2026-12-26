@@ -75,6 +75,13 @@ async function createCore(opts = {}) {
   DUMMY_HASH = DUMMY_HASH || await hashPassword('dummy-password-for-timing');
 
   const bus = new EventEmitter();
+  // Format of NEW tracking numbers (what may be registered into the warehouse): yal-XX00XX = "yal-", 2 letters, 2 digits,
+  // 2 letters, capital or small. Parcels already in the system keep working whatever their number looks like.
+  // TRACKING_FORMAT=any turns the check off (tests / emergencies).
+  const trackingMode = String(opts.trackingFormat ?? (opts.env || process.env).TRACKING_FORMAT ?? 'strict').toLowerCase();
+  const NEW_TRACKING = /^yal-[a-z]{2}\d{2}[a-z]{2}$/i;
+  const BAD_FORMAT = 'صيغة غير مقبولة. المطلوب: yal-XX00XX (حرفان ثم رقمان ثم حرفان)';
+  const formatOk = (tn) => trackingMode === 'any' || NEW_TRACKING.test(tn);
   const core = { db, bus, AppError, STATUS_AR, normalizeTracking, now: opts.now || (() => new Date()) };
   const nowIso = () => core.now().toISOString();
 
@@ -530,7 +537,11 @@ async function createCore(opts = {}) {
     const seen = new Set();
     for (const raw of list) {
       const tn = normalizeTracking(raw);
-      if (!tn) { out.invalid++; out.results.push({ tracking: String(raw), result: 'INVALID' }); continue; }
+      if (!tn) { out.invalid++; out.results.push({ tracking: String(raw), result: 'INVALID', message: 'رقم تتبع غير صالح' }); continue; }
+      if (!formatOk(tn)) {
+        const ex = await getParcel(c, tn, false, true); // an old parcel with another format can still be taken in again
+        if (!ex) { out.invalid++; out.results.push({ tracking: tn, result: 'INVALID', message: BAD_FORMAT }); continue; }
+      }
       if (seen.has(tn.toUpperCase())) { out.duplicates++; out.results.push({ tracking: tn, result: 'DUPLICATE' }); continue; }
       seen.add(tn.toUpperCase());
       if (await registerOne(c, admin.id, tn)) { out.registered++; out.results.push({ tracking: tn, result: 'REGISTERED' }); }
@@ -562,6 +573,7 @@ async function createCore(opts = {}) {
       let registered = false;
       if (!p) {
         if (!autoRegister) { out.errors++; push(tn, 'NOT_IN_WAREHOUSE', { message: 'غير مُدخل في المستودع. أدخله أولاً من «إدخال للمستودع»' }); continue; }
+        if (!formatOk(tn)) { out.errors++; push(tn, 'INVALID', { message: BAD_FORMAT }); continue; }
         registered = true;
       } else if (['ASSIGNED', 'CANCELLED', 'RETURN_PENDING'].includes(p.current_status)) {
         if (p.current_distributor_id === dist.id) { out.duplicates++; push(tn, 'DUPLICATE', { message: 'مسند لنفس الموزع مسبقاً' }); }

@@ -13,7 +13,7 @@ const { createApp } = require('./http');
     dataDir = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'data'), 'pg');
     fs.mkdirSync(dataDir, { recursive: true });
   }
-  const core = await createCore({ url, dataDir, timezone: process.env.TIMEZONE || 'Africa/Algiers' });
+  const core = await createCore({ url, dataDir, timezone: process.env.TIMEZONE || 'Africa/Algiers' }); // TRACKING_FORMAT=any disables the yal-XX00XX check
 
   // First run only: create the administrator and the four initial distributors.
   // Passwords are printed ONCE (in the server log); every account must change its password at first login.
