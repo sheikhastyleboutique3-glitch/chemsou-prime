@@ -4,6 +4,7 @@ import * as D from './dist.js';
 import * as A from './admin.js';
 import { labelsView } from './labels.js';
 import { resetScanHandlers, holdScans } from './hid.js';
+import { resetPersist } from './plist.js';
 import { startUpdateChecks, checkForUpdate, versionCard, promptUpdateAtLogin } from './update.js';
 import { quickInfo, lockScreen, watchRelock, quickCard, restoreAfterPassword, offerQuick } from './quick.js';
 import { stockinView } from './stockin.js';
@@ -108,7 +109,7 @@ async function accountView(root) {
 
 async function route() {
   if (!state.user || state.user.mustChangePassword) return;
-  view?.dispose?.(); view = null; resetScanHandlers(); holdScans(true);
+  view?.dispose?.(); view = null; resetScanHandlers(); holdScans(true); resetPersist();
   const hash = location.hash.replace(/^#\/?/, '');
   if (backBtn) { backBtn.hidden = hash === ''; backBtn.closest('.top')?.classList.toggle('has-back', hash !== ''); }
   const routes = ROUTES[state.user.role];

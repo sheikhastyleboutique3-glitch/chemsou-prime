@@ -165,6 +165,7 @@ function createApp(core, { secureCookies = false, version = 'dev', apkInfo = asy
   ad.get('/distributors/:id/activity', async (req, res) => res.json({ events: await core.eventLog({ distributorId: +req.params.id, limit: req.query.limit || 200 }) }));
   ad.post('/parcels/register', async (req, res) => res.json(await core.registerParcels(req.user, list(req.body?.trackingNumbers), req.ip)));
   ad.post('/assign', async (req, res) => res.json(await core.assign(req.user, +req.body?.distributorId, list(req.body?.trackingNumbers), { dryRun: !!req.body?.dryRun, autoRegister: req.body?.direct === true } /* direct mode: take into the warehouse and assign in one step */, req.ip)));
+  ad.post('/bulk', async (req, res) => res.json(await core.bulkAction(req.user, String(req.body?.action || ''), req.body?.trackingNumbers, { note: req.body?.note, to: req.body?.to, reason: req.body?.reason, expectType: req.body?.expectType }, req.ip)));
   ad.post('/unassign', async (req, res) => res.json(await core.unassign(req.user, req.body?.tracking, req.ip)));
   ad.post('/receive/check', async (req, res) => res.json(await core.receiveCheck(req.user, req.body?.tracking, req.body?.expectedDistributorId)));
   ad.post('/receive/commit', async (req, res) => res.json(await core.receiveCommit(req.user, list(req.body?.items, 2000), req.ip)));

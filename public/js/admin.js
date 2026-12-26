@@ -13,6 +13,7 @@ import { callsCard, startCall } from './rtc.js';
 import { icon } from './icons.js';
 import { barcodeButton } from './labels.js';
 import { scanGuard } from './scanq.js';
+import { pagedList, pager } from './plist.js';
 import { pushCard } from './push.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -48,10 +49,17 @@ export async function homeView(root) {
 
 export async function listView(root, status) {
   const all = status === 'ALL';
-  const r = all ? await get('/api/admin/query?limit=5000') : await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=2000`);
-  const parcels = r.parcels;
-  root.append(h('div', { class: 'row between' }, h('h2', null, all ? 'كل الطرود' : STATUS[status]?.[0] || status), h('span', { class: 'badge' }, all ? r.total : parcels.length)),
-    parcels.length ? table(all ? ['Tracking', 'الحالة', 'المسؤول'] : ['Tracking', 'المسؤول', 'آخر تحديث'], parcels.map((p) => h('tr', { class: 'click', onClick: () => { location.hash = `#/search/${encodeURIComponent(p.tracking)}`; } }, h('td', null, mono(p.tracking)), all ? h('td', null, statusBadge(p.status)) : h('td', null, p.distributor || '—'), all ? h('td', null, p.distributor || 'المستودع') : h('td', null, fmt(p.updatedAt))))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+  const r = all ? await get('/api/admin/query?limit=5000') : await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=5000`);
+  const box = h('div'); const total = h('span', { class: 'badge' }, all ? r.total : r.parcels.length);
+  // which bulk actions make sense for the status being listed
+  const FOR = { ASSIGNED: ['unassign', 'receive', 'unaccounted'], CANCELLED: ['receive', 'unaccounted'], RETURN_PENDING: ['receive', 'unaccounted'], UNACCOUNTED: ['foundWithDist', 'foundInWarehouse', 'receive'],
+    IN_WAREHOUSE: ['unaccounted'], RETURNED_TO_WAREHOUSE: ['unaccounted'], DELIVERED: [], ALL: ['unassign', 'receive', 'unaccounted', 'foundWithDist', 'foundInWarehouse'] };
+  const L = pagedList({ persistKey: `list${status}`, items: r.parcels, status: (p) => (all ? p.status : status), actions: [...(FOR[status] || []), 'labels'], emptyText: 'لا توجد طرود',
+    text: (p) => `${p.tracking} ${p.distributor || ''}`,
+    row: (p) => [h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), h('span', { class: 'small muted' }, p.distributor || (all ? 'المستودع' : '—')), all ? statusBadge(p.status) : h('span', { class: 'small muted' }, p.updatedAt ? fmt(p.updatedAt) : '')],
+    onDone: async () => { const n = all ? await get('/api/admin/query?limit=5000') : await get(`/api/admin/parcels?status=${encodeURIComponent(status)}&limit=5000`); L.setItems(n.parcels); total.textContent = all ? n.total : n.parcels.length; } });
+  root.append(h('div', { class: 'row between' }, h('h2', null, all ? 'كل الطرود' : STATUS[status]?.[0] || status), total), L.el);
+  return { refresh: async () => {} };
 }
 
 // ============ DISTRIBUTORS ============
@@ -79,11 +87,10 @@ async function showPassword(name, username, pw) {
 }
 
 export async function distributorView(root, id) {
-  const holder = h('div'); root.append(holder);
+  const holder = h('div'); root.append(holder); let curList = null;
   async function load() {
-    const [{ distributors }, { parcels }, { events }] = await Promise.all([get('/api/admin/distributors'), get(`/api/admin/distributors/${id}/parcels?status=OUTSTANDING`), get(`/api/admin/distributors/${id}/activity?limit=100`)]);
+    const [{ distributors }, { parcels }, { events }] = await Promise.all([get('/api/admin/distributors'), get(`/api/admin/distributors/${id}/parcels?status=OUTSTANDING`), get(`/api/admin/distributors/${id}/activity?limit=500`)]);
     const d = distributors.find((x) => x.id === +id); if (!d) { holder.append(h('p', null, 'غير موجود')); return; }
-    const checks = new Map();
     clear(holder).append(
       h('div', { class: 'row between' }, h('h2', null, d.name), h('span', { class: `badge ${d.active ? 'st-delivered' : 'st-unacc'}` }, d.active ? 'مفعّل' : 'موقوف')),
       d.active ? h('div', { class: 'row gap wrap' }, h('a', { class: 'btn primary', href: `#/chat/${id}` }, icon('message-circle'), 'رسالة'), h('button', { class: 'btn', onClick: () => startCall(+id, false) }, icon('phone'), 'اتصال صوتي'), h('button', { class: 'btn', onClick: () => startCall(+id, true) }, icon('video'), 'فيديو')) : null,
@@ -98,17 +105,12 @@ export async function distributorView(root, id) {
           try { await post(`/api/admin/distributors/${id}/delete`, {}); toast('تم حذف الموزع', 'ok'); location.hash = '#/distributors'; } catch (e) { toast(errMsg(e), 'err', 6000); } } }, '🗑 حذف الموزع'),
         h('button', { class: 'btn', onClick: async () => { if (await confirmBox('إعادة تعيين كلمة المرور', 'سيتم إنشاء كلمة مرور مؤقتة جديدة وإنهاء جلساته.')) { const r = await post(`/api/admin/distributors/${id}/reset-password`); await showPassword(d.name, d.username, r.newPassword); } } }, 'إعادة تعيين كلمة المرور')),
       h('h3', null, `الطرود في العهدة (${parcels.length})`),
-      parcels.length ? h('div', { class: 'list' }, parcels.map((p) => { const cb = h('input', { type: 'checkbox' }); checks.set(p.tracking, cb);
-        return h('label', { class: 'list-item' }, cb, h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), statusBadge(p.status)); })) : h('p', { class: 'muted' }, 'لا توجد طرود في العهدة'),
-      parcels.length ? h('button', { class: 'btn', onClick: () => { const all = [...checks.values()].every((c) => c.checked); checks.forEach((c) => { c.checked = !all; }); } }, '☑ اختيار الكل / إلغاء') : null,
-      parcels.length ? h('button', { class: 'btn bad', onClick: async () => {
-        const sel = [...checks].filter(([, c]) => c.checked).map(([t]) => t); if (!sel.length) return toast('حدد طروداً أولاً', 'warn');
-        const note = await askNote(`تحديد ${sel.length} طرد كغير محسوم`); if (note === undefined) return;
-        try { const r = await post('/api/admin/unaccounted', { trackingNumbers: sel, note }); toast(`تم تحديد ${r.marked} طرد`, 'ok'); load(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تحديد المحدد كغير محسوم') : null,
+      parcels.length ? (curList = pagedList({ persistKey: `dist${id}`, items: parcels, status: (p) => p.status, actions: ['unassign', 'receive', 'unaccounted', 'foundWithDist', 'labels'], onDone: load,
+        row: (p) => [h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), statusBadge(p.status)] })).el : h('p', { class: 'muted' }, 'لا توجد طرود في العهدة'),
       h('h3', null, 'نشاط الموزع'), h('p', { class: 'muted small' }, 'يمكن حذف أو تعديل آخر عملية على كل طرد (✏️ / 🗑). العمليات المحذوفة تظهر مشطوبة.'), eventTable(events, load));
   }
   await load();
-  return { refresh: load };
+  return { refresh: load }; // page, search and ticks are kept by persistKey
 }
 async function promptText(title, value = '') {
   const i = h('input', { class: 'input', value, dir: 'auto' });
@@ -116,7 +118,7 @@ async function promptText(title, value = '') {
 }
 function eventTable(events, reload) {
   if (!events.length) return h('p', { class: 'muted center' }, 'لا توجد عمليات');
-  return table(['الوقت', 'Tracking', 'العملية', 'بواسطة', 'ملاحظة', ''], events.map((e) => h('tr', { class: e.voidedAt ? 'voided' : '' }, h('td', null, fmt(e.at, true)), h('td', null, h('a', { href: `#/search/${encodeURIComponent(e.tracking)}` }, mono(e.tracking))), h('td', null, EVENT_AR[e.type] || e.type), h('td', null, e.by), h('td', { dir: 'auto' }, e.note || ''), h('td', null, opButtons(e, reload)))));
+  return pager(events, (page) => table(['الوقت', 'Tracking', 'العملية', 'بواسطة', 'ملاحظة', ''], page.map((e) => h('tr', { class: e.voidedAt ? 'voided' : '' }, h('td', null, fmt(e.at, true)), h('td', null, h('a', { href: `#/search/${encodeURIComponent(e.tracking)}` }, mono(e.tracking))), h('td', null, EVENT_AR[e.type] || e.type), h('td', null, e.by), h('td', { dir: 'auto' }, e.note || ''), h('td', null, opButtons(e, reload))))), { pageSize: 25 }).el;
 }
 
 // ============ ASSIGN (توزيع الطرود) ============
@@ -126,12 +128,17 @@ export async function assignView(root) {
   let selected = +sessionStorage.getItem('cp_assign_dist') || null;
   if (!active.some((d) => d.id === selected)) selected = null;
   const S = { scanned: 0, assigned: 0, duplicates: 0, errors: 0, log: [] };
-  const counters = []; const logBox = h('div', { class: 'list' }); const chipBox = h('div', { class: 'chips' });
+  const counters = []; const chipBox = h('div', { class: 'chips' });
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
   const distName = () => active.find((d) => d.id === selected)?.name || '—';
   const paintCounters = () => counters.forEach((el) => { clear(el).append(h('div', null, 'الموزع: ', h('strong', null, distName())), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُسند', S.assigned, 'good'), stat('مكرر', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))); });
-  const paintLog = () => clear(logBox).append(...S.log.slice(0, 200).map((r) => h('div', { class: `list-item r-${r.result}` }, mono(r.tracking), h('span', { class: 'muted' }, r.message || (r.result === 'ASSIGNED' ? (r.newlyRegistered ? 'أُدخل وأُسند مباشرة' : 'أُسند') : r.result)),
-    r.result === 'ASSIGNED' ? h('button', { class: 'btn small', onClick: async () => { try { await post('/api/admin/unassign', { tracking: r.tracking }); r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; paintCounters(); paintLog(); } catch (e) { toast(errMsg(e), 'err'); } } }, 'تراجع') : null)));
+  // the session log: pages + search, tick several rows and undo their assignment together
+  const logList = pagedList({ items: S.log, key: (r) => r.tracking, status: (r) => (r.result === 'ASSIGNED' ? 'ASSIGNED' : 'X'), selectable: (r) => r.result === 'ASSIGNED', actions: ['unassign'],
+    text: (r) => `${r.tracking} ${r.message || ''} ${r.result}`, emptyText: 'لا توجد عمليات بعد في هذه الجلسة',
+    onDone: (results) => { const ok = new Set(results.filter((x) => x.ok).map((x) => String(x.tracking).toUpperCase())); for (const r of S.log) if (r.result === 'ASSIGNED' && ok.has(String(r.tracking).toUpperCase())) { r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; } paintCounters(); paintLog(); },
+    row: (r) => [h('span', { class: `mono r-${r.result}` }, r.tracking), h('span', { class: 'muted grow' }, r.message || (r.result === 'ASSIGNED' ? (r.newlyRegistered ? 'أُدخل وأُسند مباشرة' : 'أُسند') : r.result)),
+      r.result === 'ASSIGNED' ? h('button', { class: 'btn small', type: 'button', onClick: async (e) => { e.preventDefault(); try { await post('/api/admin/unassign', { tracking: r.tracking }); r.result = 'UNDONE'; r.message = 'تم التراجع'; S.assigned--; paintCounters(); paintLog(); } catch (er) { toast(errMsg(er), 'err'); } } }, 'تراجع') : null] });
+  const logBox = logList.el; const paintLog = () => logList.setItems(S.log);
   const paintChips = () => clear(chipBox).append(...active.map((d) => h('button', { class: `chip ${d.id === selected ? 'on' : ''}`, onClick: () => { selected = d.id; sessionStorage.setItem('cp_assign_dist', d.id); paintChips(); paintCounters(); } }, d.name)));
   const needDist = () => { if (!selected) { toast('اختر الموزع أولاً', 'warn'); return false; } return true; };
 
@@ -199,7 +206,15 @@ export async function receiverView(root) {
   const load = (k) => { try { return JSON.parse(sessionStorage.getItem(k) || localStorage.getItem(k) || '[]'); } catch { return []; } };
   let expected = ''; let review = load(RKEY); let done = load(DKEY);
   const save = () => { localStorage.setItem(RKEY, JSON.stringify(review)); sessionStorage.setItem(DKEY, JSON.stringify(done.slice(0, 500))); };
-  const counters = []; const doneBox = h('div', { class: 'list' }); const reviewBox = h('div');
+  const counters = []; const reviewBox = h('div');
+  // received list: pages + search; tick several and undo their receipt together
+  const doneList = pagedList({ items: done, status: () => 'RETURNED_TO_WAREHOUSE', actions: ['voidLast'], expectType: 'RECEIVED_AT_WAREHOUSE', emptyText: 'لم يُستلم أي طرد بعد',
+    override: { voidLast: { label: 'تراجع عن الاستلام', text: 'يعود كل طرد إلى حالته قبل الاستلام (عند موزعه). تبقى العملية ظاهرة مشطوبة في السجل.' } },
+    text: (it) => `${it.tracking} ${it.distributorName || ''}`,
+    onDone: (results) => { const ok = new Set(results.filter((x) => x.ok).map((x) => String(x.tracking).toUpperCase())); done = done.filter((i) => !ok.has(i.tracking.toUpperCase())); save(); paint(); },
+    row: (it) => [mono(it.tracking), h('span', { class: 'small grow' }, it.distributorName || '—'), h('span', { class: 'muted small' }, fmt(it.at)),
+      h('button', { class: 'btn small', type: 'button', title: 'تراجع عن الاستلام', onClick: (e) => { e.preventDefault(); undo(it); } }, '↩')] });
+  const doneBox = doneList.el;
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
   const noteIn = h('input', { class: 'input', placeholder: 'ملاحظة (اختياري) للطرود الممسوحة الآن', dir: 'auto', maxlength: '300' });
   const paint = () => {
@@ -212,8 +227,7 @@ export async function receiverView(root) {
       h('div', { class: 'row gap' },
         h('button', { class: 'btn small good', onClick: async () => { const r = await receive(it, true); beep(r.kind); toast(`${it.tracking}: ${r.message}`, r.kind === 'ok' ? 'ok' : 'err', 5000); } }, '✔ استلام'),
         h('button', { class: 'btn small', onClick: () => { review = review.filter((x) => x.tracking !== it.tracking); save(); paint(); } }, '✕ إزالة')))))] : null);
-    clear(doneBox).append(...done.slice(0, 300).map((it) => h('div', { class: 'list-item r-ASSIGNED' }, mono(it.tracking), h('span', { class: 'small' }, it.distributorName || '—'), h('span', { class: 'muted small' }, fmt(it.at)),
-      h('button', { class: 'btn small', title: 'تراجع عن الاستلام', onClick: () => undo(it) }, '↩'))));
+    doneList.setItems(done);
   };
   async function receive(it, confirmed) {
     try {
@@ -298,22 +312,20 @@ function filtersPanel() {
   const from = h('input', { type: 'date', class: 'input', value: F.from || '' }); const to = h('input', { type: 'date', class: 'input', value: F.to || '' });
   const q = h('input', { class: 'input mono', dir: 'ltr', placeholder: 'جزء من رقم التتبع', value: F.q || '' });
   const qs = (limit, off) => { const p = new URLSearchParams(); if (F.status.length) p.set('status', F.status.join(',')); if (distSel.value !== '') p.set('distributorId', distSel.value); p.set('dateField', dateField.value); if (from.value) p.set('from', from.value); if (to.value) p.set('to', to.value); if (q.value.trim()) p.set('q', toLatinTracking(q.value).trim()); p.set('limit', limit); p.set('offset', off); return p.toString(); };
-  async function run(more = false) {
+  let resList = null;
+  async function run() {
     Object.assign(F, { distributorId: distSel.value, dateField: dateField.value, from: from.value, to: to.value, q: q.value }); sessionStorage.setItem('cp_filters', JSON.stringify(F));
-    if (!more) { offset = 0; clear(res); }
+    clear(res); resList = null;
     try {
       lastQs = qs(5000, 0);
-      const r = await get(`/api/admin/query?${qs(100, offset)}`);
-      if (!more) res.append(h('div', { class: 'row between wrap' }, h('strong', { class: 'result-count' }, `النتائج: ${r.total} طرد`),
+      const r = await get(`/api/admin/query?${lastQs}`);
+      resList = pagedList({ items: r.parcels, status: (p) => p.status, actions: ['unassign', 'receive', 'unaccounted', 'foundWithDist', 'foundInWarehouse', 'labels'], emptyText: 'لا توجد نتائج', text: (p) => `${p.tracking} ${p.distributor || ''}`,
+        row: (p) => [h('a', { href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking)), h('span', { class: 'small muted' }, p.distributor || 'المستودع'), statusBadge(p.status)], onDone: () => run() });
+      res.append(h('div', { class: 'row between wrap' }, h('strong', { class: 'result-count' }, `النتائج: ${r.total} طرد${r.total > r.parcels.length ? ` (يُعرض أول ${r.parcels.length})` : ''}`),
         h('div', { class: 'row gap' },
           h('button', { class: 'btn small', onClick: () => runExport('pcsv', 'تجهيز CSV', async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; }; return saveFile('parcels.csv', '\ufeff' + [['Tracking', 'الحالة', 'الموزع', 'تاريخ الإدخال', 'تاريخ الإسناد', 'آخر تحديث'].map(cell).join(','), ...all.map((p) => [p.tracking, p.statusAr, p.distributor || 'المستودع', p.registeredAt, p.assignedAt || '', p.updatedAt].map(cell).join(','))].join('\r\n'), 'text/csv;charset=utf-8'); }) }, '⬇ CSV'),
           h('button', { class: 'btn small', onClick: async () => { const all = (await get(`/api/admin/query?${lastQs}`)).parcels; sessionStorage.setItem('cp_label_queue', JSON.stringify(all.map((p) => p.tracking))); location.hash = '#/labels'; } }, '🏷️ ملصقات'))),
-        h('div', { class: 'list results' }));
-      const list = res.querySelector('.results');
-      list.append(...r.parcels.map((p) => h('a', { class: 'list-item', href: `#/search/${encodeURIComponent(p.tracking)}` }, mono(p.tracking), h('span', { class: 'small muted' }, p.distributor || 'المستودع'), statusBadge(p.status))));
-      offset += r.parcels.length;
-      res.querySelector('.more')?.remove();
-      if (offset < r.total) res.append(h('button', { class: 'btn more', onClick: () => run(true) }, `عرض المزيد (${r.total - offset} متبقي)`));
+        resList.el);
     } catch (e) { res.append(h('div', { class: 'notice bad' }, errMsg(e))); }
   }
   paintChips();
@@ -388,7 +400,7 @@ export async function logView(root) {
   const { distributors } = await get('/api/admin/distributors');
   const out = h('div');
   async function load() {
-    const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)); qs.set('limit', '200');
+    const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)); qs.set('limit', '500');
     const { events } = await get(`/api/admin/events?${qs}`);
     clear(out).append(eventTable(events, load));
   }

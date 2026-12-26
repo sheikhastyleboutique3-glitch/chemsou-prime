@@ -2,6 +2,7 @@ import { h, clear, toast, fmt, confirmBox, confirmAction, STATUS } from './util.
 import { get, post, NetError } from './api.js';
 import { runExport, exportCsvFromServer, zReportPdf } from './exports.js';
 import { saveFile } from './files.js';
+import { pagedList, pager } from './plist.js';
 
 // Daily work session (Z report). The admin opens one session per working day; warehouse intake, assignment and
 // RECEIVER require it. Closing produces a permanent, numbered Z report.
@@ -14,10 +15,13 @@ export async function sessionListView(root, id, type) {
   const r = await get(`/api/admin/sessions/${id}/parcels?type=${encodeURIComponent(type)}`);
   root.append(h('div', { class: 'row between' }, h('h2', null, TYPE_AR[type] || type), h('span', { class: 'badge' }, r.total)),
     h('div', { class: 'muted' }, `الجلسة ${zNo(r.session.number)}${r.session.open ? ' (مفتوحة)' : ''}`),
-    r.parcels.length ? h('div', { class: 'list' }, r.parcels.map((p) => h('a', { class: 'list-item col', href: `#/search/${encodeURIComponent(p.tracking)}` },
-      h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), h('span', { class: 'badge' }, STATUS[p.status]?.[0] || p.status)),
-      h('div', { class: 'muted small' }, [p.distributor, p.at ? fmt(p.at) : null, p.by && p.by !== p.distributor ? `بواسطة ${p.by}` : null].filter(Boolean).join(' · ')),
-      p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+    pagedList({ items: [...new Map(r.parcels.map((p) => [p.tracking, p])).values()], status: (p) => p.status, text: (p) => `${p.tracking} ${p.distributor || ''} ${p.note || ''}`, emptyText: 'لا توجد طرود',
+      actions: ['unassign', 'receive', 'unaccounted', 'foundWithDist', 'foundInWarehouse', 'labels'],
+      onDone: () => { clear(root); return sessionListView(root, id, type); },
+      row: (p) => [h('a', { class: 'col', href: `#/search/${encodeURIComponent(p.tracking)}` },
+        h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), h('span', { class: 'badge' }, STATUS[p.status]?.[0] || p.status)),
+        h('div', { class: 'muted small' }, [p.distributor, p.at ? fmt(p.at) : null, p.by && p.by !== p.distributor ? `بواسطة ${p.by}` : null].filter(Boolean).join(' · ')),
+        p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null)] }).el);
 }
 const zNo = (n) => `Z-${String(n).padStart(4, '0')}`;
 const errMsg = (e) => (e instanceof NetError ? 'لا يوجد اتصال بالخادم' : e.message);
@@ -49,11 +53,11 @@ export async function sessionsListView(root) {
   const showHidden = sessionStorage.getItem('cp_show_hidden') === '1';
   const { sessions } = await get(`/api/admin/sessions${showHidden ? '?hidden=1' : ''}`);
   root.append(h('label', { class: 'row gap muted small' }, h('input', { type: 'checkbox', checked: showHidden, onChange: (e) => { sessionStorage.setItem('cp_show_hidden', e.target.checked ? '1' : '0'); location.reload(); } }), 'إظهار الجلسات المخفية'));
-  root.append(h('div', { class: 'list' }, sessions.length ? sessions.map((s) => h('a', { class: `list-item ${s.hidden ? 'voided' : ''}`, href: `#/z/${s.id}` },
+  root.append(sessions.length ? pager(sessions, (page) => h('div', { class: 'list' }, page.map((s) => h('a', { class: `list-item ${s.hidden ? 'voided' : ''}`, href: `#/z/${s.id}` },
     h('strong', { class: 'mono' }, zNo(s.number)), h('span', null, s.businessDate),
     h('span', { class: 'muted small' }, `${fmt(s.openedAt)} ← ${s.closedAt ? fmt(s.closedAt) : 'مفتوحة'}`),
     s.hidden ? h('span', { class: 'badge' }, 'مخفية') : null,
-    s.open ? h('span', { class: 'badge st-assigned' }, 'مفتوحة') : h('span', { class: `badge ${s.reconciled ? 'st-delivered' : 'st-unacc'}` }, s.reconciled ? 'مطابق ✓' : 'غير مطابق'))) : h('p', { class: 'muted center' }, 'لا توجد جلسات بعد')));
+    s.open ? h('span', { class: 'badge st-assigned' }, 'مفتوحة') : h('span', { class: `badge ${s.reconciled ? 'st-delivered' : 'st-unacc'}` }, s.reconciled ? 'مطابق ✓' : 'غير مطابق')))), { pageSize: 25 }).el : h('p', { class: 'muted center' }, 'لا توجد جلسات بعد'));
 }
 
 export async function zReportView(root, id) {

@@ -853,6 +853,36 @@ async function createCore(opts = {}) {
     });
   };
 
+  // ---------- bulk actions on many parcels at once ----------
+  // Each parcel is processed by the SAME function and rules as the one-by-one action (so nothing can be bypassed); a parcel that
+  // cannot take the action is reported with its reason and does not stop the others. Every parcel keeps its own audit entry.
+  const BULK_MAX = 100;
+  core.bulkAction = async (admin, action, list, opts = {}, ip) => {
+    mustBeAdmin(admin);
+    if (!Array.isArray(list) || !list.length) throw new AppError('BAD_INPUT', 'لم تحدد أي طرد');
+    if (list.length > BULK_MAX) throw new AppError('BAD_INPUT', `الحد الأقصى ${BULK_MAX} طرد في الطلب الواحد`);
+    const seen = new Set(); const items = [];
+    for (const raw of list) { const tn = normalizeTracking(raw); const k = (tn || String(raw)).toUpperCase(); if (seen.has(k)) continue; seen.add(k); items.push(tn || String(raw)); }
+    const results = []; const run = async (tn, fn) => { try { await fn(); results.push({ tracking: tn, ok: true }); } catch (e) { results.push({ tracking: tn, ok: false, message: e.message || 'فشل', code: e.code }); } };
+    if (!['unassign', 'unaccounted', 'receive', 'void', 'resolve'].includes(action)) throw new AppError('BAD_INPUT', 'إجراء غير معروف');
+    if (action === 'resolve' && !['ASSIGNED', 'WAREHOUSE'].includes(opts.to)) throw new AppError('BAD_INPUT', 'وجهة غير صالحة');
+    for (const tn of items) {
+      if (action === 'unassign') await run(tn, () => core.unassign(admin, tn, ip));
+      else if (action === 'unaccounted') await run(tn, async () => { const r = await core.markUnaccounted(admin, [tn], opts.note, ip); if (!r.marked) throw new AppError('INVALID_STATE', r.results[0]?.message ? `لا يمكن: ${r.results[0].message}` : 'لا يمكن تحديده كغير محسوم'); });
+      else if (action === 'receive') await run(tn, async () => { const r = await core.receiveCommit(admin, [{ tracking: tn, confirmed: true, note: opts.note }], ip); const x = r.results[0]; if (x.result !== 'RECEIVED') throw new AppError(x.result, x.message || x.result); });
+      else if (action === 'resolve') await run(tn, () => core.resolveUnaccounted(admin, tn, opts.to, opts.note, ip));
+      else if (action === 'void') await run(tn, async () => {
+        const d = await core.parcelDetail(tn); const last = d.history.find((e) => e.id === d.deletableId);
+        if (!last) throw new AppError('INVALID_STATE', 'لا توجد عملية لحذفها');
+        if (opts.expectType && last.type !== opts.expectType) throw new AppError('INVALID_STATE', 'تغيّرت حالة الطرد بعد هذه العملية');
+        await core.voidEvent(admin, last.id, opts.reason, undefined, ip);
+      });
+    }
+    const ok = results.filter((r) => r.ok).length;
+    await core.audit(db, admin.id, 'BULK_ACTION', { action, requested: items.length, done: ok, failed: items.length - ok }, ip).catch(() => {});
+    return { action, requested: items.length, done: ok, failed: items.length - ok, results };
+  };
+
   // ---------- unaccounted ----------
   core.markUnaccounted = (admin, list, note, ip) => tx(async (c, emit) => {
     await requireSession(c);

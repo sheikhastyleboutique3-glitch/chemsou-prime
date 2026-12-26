@@ -88,6 +88,9 @@ Firebase Cloud Messaging, Android APK only. Setup (one time):
 4. Install the new APK and open it once; allow notifications. Admin > Settings shows the state.
 Pushed: incoming calls (loud ring channel `cp-calls`, 40 s life; a missed call replaces the ring in the tray), chat messages, and the parcel events chosen in each user's notification settings. While the app is open the live connection shows them instead (no duplicates). Not included: a full-screen call screen over the lock screen, iOS, browser push.
 
+## Long lists, selection and bulk actions
+Parcel lists (distributor page, status lists, search results, session counters, the assign / receive / entry logs) show 25 / 50 / 100 / 200 per page with a search box inside the list. Rows can be ticked (also across pages, «تحديد الصفحة» / «تحديد الكل»); a bar at the bottom then offers the actions that apply: undo assignment, receive at the warehouse, mark unaccounted, found with the distributor / in the warehouse, delete the last operation (undo receipt / undo entry in the logs), print labels. One confirmation covers all; `POST /api/admin/bulk` runs the same rules as the one-by-one actions per parcel (100 per request), reports each refused parcel with its reason and writes one audit line per parcel. A live update keeps the page, search and ticks.
+
 ## How the reports are checked
 `test/reports-audit.test.js` runs a seeded random mix of ~400 operations (assign, deliver, cancel, return, receive, unassign, unaccounted, delete / restore / correct, sessions closed and reopened, 13 days) and compares the dashboard, the Z report of every session, the daily report of every day, the CSV totals and each distributor's home numbers with numbers recounted independently from the raw operation log and the parcels table. Planted bugs (e.g. deleted operations still counted, wrong status bucket) make it fail. `e2e-reportscreens.js` checks that the numbers printed on the screens equal the server's.
 
