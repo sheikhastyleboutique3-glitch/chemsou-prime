@@ -1297,6 +1297,9 @@ async function createCore(opts = {}) {
     const byStatus = Object.fromEntries(g.map((r) => [r.st, r.c]));
     const grandTotal = g.reduce((a, r) => a + r.c, 0); // parcels with at least one live operation before the day's end
     const rowOk = (c) => c.scope === c.delivered + c.returned + c.outstanding + c.unaccounted;
+    // A real cross-check (the row test above is true by construction): parcels in a distributor's hands counted from the
+    // ASSIGNMENTS (this report) must equal the same parcels counted from each parcel's own state at the end of the day.
+    const custodyOk = totals.outstanding === (byStatus.ASSIGNED || 0) + (byStatus.CANCELLED || 0) + (byStatus.RETURN_PENDING || 0);
     return {
       date, timezone: tz, range: { start, end }, rows: list, totals,
       lists: {
@@ -1305,7 +1308,7 @@ async function createCore(opts = {}) {
         outstanding: pick((r) => ['ASSIGNED', 'CANCELLED', 'RETURN_PENDING'].includes(r.st)), unaccounted: pick((r) => r.st === 'UNACCOUNTED'),
       },
       global: { total: grandTotal, byStatus, sumOfStatuses: Object.values(byStatus).reduce((a, b) => a + b, 0) },
-      reconciled: rowOk(totals) && list.every(rowOk) && grandTotal === Object.values(byStatus).reduce((a, b) => a + b, 0),
+      reconciled: custodyOk && rowOk(totals) && list.every(rowOk) && grandTotal === Object.values(byStatus).reduce((a, b) => a + b, 0),
     };
   };
   core.getReport = async (date) => {
