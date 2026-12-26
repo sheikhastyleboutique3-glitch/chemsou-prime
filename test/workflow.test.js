@@ -868,3 +868,37 @@ test('tracking format: new parcels must be yal-XX00XX (any letter case); existin
   const ex = await w.core.db.query("INSERT INTO parcels(tracking_number,current_status,custody,created_at,updated_at,removed) VALUES ('OLD-777','IN_WAREHOUSE','WAREHOUSE','x','x',TRUE) RETURNING id");
   const back = await core.registerParcels(admin, ['OLD-777']); assert.equal(back.registered, 1);
 });
+
+test('bulk actions: unassign / unaccounted / receive / resolve / delete-last-operation on many parcels, per-parcel results, same rules as one by one', async () => {
+  const { core, admin, dist } = await makeWorld(); const H = dist.hisham.user;
+  const t = Array.from({ length: 12 }, (_, i) => `BK${String(i + 1).padStart(4, '0')}`);
+  await core.registerParcels(admin, t); await core.assign(admin, dist.hisham.id, t.slice(0, 10));
+  await core.distributorAction(H, t[8], 'DELIVERED'); await core.distributorAction(H, t[9], 'CANCELLED');
+  // unassign 6 at once; the delivered one, the cancelled one, an unknown and a duplicate are refused / skipped with reasons
+  let r = await core.bulkAction(admin, 'unassign', [t[0], t[1], t[2], t[3], t[4], t[5], t[8], t[9], 'NOPE0001', t[0].toLowerCase()]);
+  assert.equal(r.requested, 9); assert.equal(r.done, 6); assert.equal(r.failed, 3);
+  assert.deepEqual(r.results.filter((x) => !x.ok).map((x) => x.tracking).sort(), ['BK0009', 'BK0010', 'NOPE0001']);
+  for (const x of t.slice(0, 6)) assert.equal((await core.parcelDetail(x)).status, 'IN_WAREHOUSE');
+  assert.equal((await core.parcelDetail(t[8])).status, 'DELIVERED', 'a refused parcel is untouched');
+  assert.equal((await core.parcelDetail(t[6])).status, 'ASSIGNED');
+  // one audit line per parcel + one summary line
+  assert.equal((await core.db.query("SELECT 1 FROM audit_log WHERE action='UNASSIGN'")).length, 6); assert.equal((await core.db.query("SELECT 1 FROM audit_log WHERE action='BULK_ACTION'")).length, 1);
+  // unaccounted then resolve
+  r = await core.bulkAction(admin, 'unaccounted', [t[6], t[7], t[9]], { note: 'جرد' }); assert.equal(r.done, 3);
+  r = await core.bulkAction(admin, 'resolve', [t[6], t[7]], { to: 'WAREHOUSE' }); assert.equal(r.done, 2);
+  assert.equal((await core.parcelDetail(t[6])).status, 'IN_WAREHOUSE');
+  await assert.rejects(() => core.bulkAction(admin, 'resolve', [t[9]], { to: 'DELIVERED' }), /وجهة/);
+  // receive the unaccounted cancelled parcel (found) in bulk
+  r = await core.bulkAction(admin, 'receive', [t[9], t[0]]); assert.equal(r.done, 1); assert.equal(r.results.find((x) => !x.ok).tracking, t[0]);
+  assert.equal((await core.parcelDetail(t[9])).status, 'RETURNED_TO_WAREHOUSE');
+  // delete the latest operation of many parcels; expectType protects against deleting something else
+  r = await core.bulkAction(admin, 'void', [t[8], t[1]], { expectType: 'DELIVERED' }); assert.deepEqual([r.done, r.failed], [1, 1]);
+  assert.equal((await core.parcelDetail(t[8])).status, 'ASSIGNED');
+  r = await core.bulkAction(admin, 'void', [t[10], t[11]], { expectType: 'REGISTERED' }); assert.equal(r.done, 2, JSON.stringify(r.results));
+  assert.equal((await core.db.one('SELECT COUNT(*)::int n FROM parcels WHERE NOT removed AND tracking_number = ANY($1)', [[t[10], t[11]]])).n, 0);
+  // limits and permissions
+  await assert.rejects(() => core.bulkAction(admin, 'unassign', Array.from({ length: 101 }, (_, i) => `X${i}-AAA`)), /الحد الأقصى/);
+  await assert.rejects(() => core.bulkAction(admin, 'unassign', []), /لم تحدد/);
+  await assert.rejects(() => core.bulkAction(admin, 'drop-table', ['a']), /غير معروف/);
+  await assert.rejects(() => core.bulkAction(H, 'unassign', [t[6]]), (e) => e.status === 403);
+});

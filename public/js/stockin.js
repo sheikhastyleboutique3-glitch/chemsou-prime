@@ -4,17 +4,25 @@ import { scanGuard } from './scanq.js';
 import { openScanner } from './scanner.js';
 import { pushScanHandler, toLatinTracking } from './hid.js';
 import { sessionBanner } from './session.js';
+import { pagedList } from './plist.js';
 
 // Warehouse intake: every parcel is scanned into the warehouse first (IN_WAREHOUSE); only then can it be assigned.
 const stat = (label, value, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'num' }, value), h('div', { class: 'lbl' }, label));
 
 export async function stockinView(root) {
   const S = { scanned: 0, added: 0, duplicates: 0, errors: 0, log: [] };
-  const counters = []; const logBox = h('div', { class: 'list' });
+  const counters = [];
+  // entry log: pages + search; tick several and take them back out (deletes the entry operation: the parcel is removed again)
+  const logList = pagedList({ items: S.log, key: (r) => r.tracking, status: (r) => (r.result === 'REGISTERED' ? 'IN_WAREHOUSE' : 'X'), selectable: (r) => r.result === 'REGISTERED', actions: ['voidLast', 'labels'], expectType: 'REGISTERED', emptyText: 'لا يوجد إدخال بعد',
+    override: { voidLast: { label: 'تراجع عن الإدخال', text: 'يُحذف إدخال كل طرد فيعود غير موجود في النظام (إن لم تُجرَ عليه عملية بعد الإدخال). يمكن إدخاله من جديد.' } },
+    text: (r) => `${r.tracking} ${r.message || ''} ${r.result}`,
+    onDone: (results) => { const ok = new Set(results.filter((x) => x.ok).map((x) => String(x.tracking).toUpperCase())); for (const r of S.log) if (r.result === 'REGISTERED' && ok.has(String(r.tracking).toUpperCase())) { r.result = 'UNDONE'; r.message = 'تم التراجع عن الإدخال'; S.added--; } paint(); },
+    row: (r) => [h('span', { class: 'mono' }, r.tracking), h('span', { class: 'muted small grow' }, r.message || (r.result === 'REGISTERED' ? 'أُدخل للمستودع' : r.result))] });
+  const logBox = logList.el;
   const mkCounters = () => { const el = h('div', { class: 'counters' }); counters.push(el); return el; };
   const paint = () => {
     counters.forEach((el) => clear(el).append(h('strong', null, 'إدخال للمستودع'), h('div', { class: 'grid4' }, stat('تم المسح', S.scanned), stat('أُدخل', S.added, 'good'), stat('موجود مسبقاً', S.duplicates, 'warn'), stat('أخطاء', S.errors, 'bad'))));
-    clear(logBox).append(...S.log.slice(0, 300).map((r) => h('div', { class: `list-item r-${r.result === 'REGISTERED' ? 'ASSIGNED' : r.result}` }, h('span', { class: 'mono' }, r.tracking), h('span', { class: 'muted small' }, r.message || (r.result === 'REGISTERED' ? 'أُدخل للمستودع' : r.result)))));
+    logList.setItems(S.log);
   };
   const addOne = (raw) => addGuarded(toLatinTracking(raw).trim());
   const addGuarded = scanGuard(async (code) => {

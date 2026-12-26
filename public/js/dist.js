@@ -5,6 +5,7 @@ import { pushScanHandler, toLatinTracking } from './hid.js';
 import { bulk, bulkSection, addToSelection } from './bulk.js';
 import { barcodeButton } from './labels.js';
 import { scanGuard } from './scanq.js';
+import { pagedList } from './plist.js';
 import { notificationPrompt } from './notify.js';
 
 const stat = (label, value, cls = '', href) => h(href ? 'a' : 'div', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, value ?? '—'), h('div', { class: 'lbl' }, label));
@@ -63,9 +64,8 @@ function searchBox() {
   return h('form', { onSubmit: (e) => { e.preventDefault(); const v = toLatinTracking(input.value).trim(); if (v) location.hash = `#/p/${encodeURIComponent(v)}`; } }, h('div', { class: 'row gap' }, input, h('button', { class: 'btn primary' }, 'فتح')), res);
 }
 function parcelList(list, empty) {
-  if (!list.length) return h('p', { class: 'muted center' }, empty);
-  return h('div', { class: 'list' }, list.map((p) => h('a', { class: 'list-item', href: `#/p/${encodeURIComponent(p.tracking)}` },
-    h('span', { class: 'mono' }, p.tracking), pendingKey(p.tracking) ? h('span', { class: 'badge st-retpend' }, 'بانتظار المزامنة') : statusBadge(p.status))));
+  return pagedList({ items: list, emptyText: empty, actions: [], text: (p) => p.tracking,
+    row: (p) => [h('a', { href: `#/p/${encodeURIComponent(p.tracking)}` }, h('span', { class: 'mono' }, p.tracking)), pendingKey(p.tracking) ? h('span', { class: 'badge st-retpend' }, 'بانتظار المزامنة') : statusBadge(p.status)] }).el;
 }
 
 export async function homeView(root) {
@@ -162,15 +162,15 @@ const KIND_AR = { assigned: 'إجمالي الطرود المسندة', delivere
 export async function mineView(root, kind) {
   const r = await get(`/api/my/summary/${encodeURIComponent(kind)}`);
   root.append(h('div', { class: 'row between' }, h('h2', null, KIND_AR[kind] || kind), h('span', { class: 'badge' }, r.total)),
-    r.parcels.length ? h('div', { class: 'list' }, r.parcels.map((p) => h('a', { class: 'list-item col', href: `#/p/${encodeURIComponent(p.tracking)}` },
-      h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), statusBadge(p.status)),
-      p.at ? h('div', { class: 'muted small' }, fmt(p.at)) : null, p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null))) : h('p', { class: 'muted center' }, 'لا توجد طرود'));
+    pagedList({ items: r.parcels, actions: [], emptyText: 'لا توجد طرود', text: (p) => `${p.tracking} ${p.note || ''}`,
+      row: (p) => [h('a', { class: 'col', href: `#/p/${encodeURIComponent(p.tracking)}` }, h('div', { class: 'row between' }, h('span', { class: 'mono' }, p.tracking), statusBadge(p.status)),
+        p.at ? h('div', { class: 'muted small' }, fmt(p.at)) : null, p.note ? h('div', { class: 'note', dir: 'auto' }, p.note) : null)] }).el);
 }
 
 export async function historyView(root) {
-  const { events } = await get('/api/my/history');
-  root.append(h('h2', null, 'سجل العمليات'), events.length ? h('div', { class: 'list' }, events.map((e) => h('a', { class: 'list-item col', href: `#/p/${encodeURIComponent(e.tracking)}` },
-    h('div', { class: 'row between' }, h('span', { class: 'mono' }, e.tracking), h('strong', null, EVENT_AR[e.type] || e.type)),
-    h('div', { class: 'muted' }, fmt(e.at, true), ' · ', e.by), e.note ? h('div', { class: 'note', dir: 'auto' }, e.note) : null))) : h('p', { class: 'muted center' }, 'لا توجد عمليات بعد'));
+  const { events } = await get('/api/my/history?limit=500');
+  root.append(h('h2', null, 'سجل العمليات'), pagedList({ items: events, key: (e) => `${e.tracking}|${e.at}|${e.type}`, actions: [], emptyText: 'لا توجد عمليات بعد', text: (e) => `${e.tracking} ${EVENT_AR[e.type] || e.type} ${e.note || ''}`,
+    row: (e) => [h('a', { class: 'col', href: `#/p/${encodeURIComponent(e.tracking)}` }, h('div', { class: 'row between' }, h('span', { class: 'mono' }, e.tracking), h('strong', null, EVENT_AR[e.type] || e.type)),
+      h('div', { class: 'muted' }, fmt(e.at, true), ' · ', e.by), e.note ? h('div', { class: 'note', dir: 'auto' }, e.note) : null)] }).el);
 }
 export { modal };

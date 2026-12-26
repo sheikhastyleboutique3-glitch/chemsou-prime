@@ -281,3 +281,21 @@ html[dir="rtl"] .send-btn .ico { transform: scaleX(-1); }
 .confirm-sheet .confirm-ok, .confirm-sheet .confirm-cancel { min-height: 50px; font-size: 1.02rem; font-weight: 700; }
 .btn.confirm-cancel { background: var(--chip); border-color: var(--line); color: var(--text); }
 .confirm-body p { margin: 0 0 6px; line-height: 1.6; }
+
+/* ---------- long lists: search, pages, selection ---------- */
+.plist-head { margin: 6px 0; } .plist-search { flex: 1; min-width: 0; } .plist-count { white-space: nowrap; font-size: .85rem; }
+.sel-tools { margin: 4px 0 6px; }
+.sel-row { gap: 10px; align-items: center; } .sel-row input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--primary); }
+.sel-row.sel { background: color-mix(in srgb, var(--primary) 12%, var(--card)); border-color: var(--primary); }
+.sel-row.nosel { padding-inline-start: 44px; }
+.sel-row > a { flex: 1; min-width: 0; }
+.pager { margin: 10px 0 4px; } .pg-row { justify-content: space-between; flex-wrap: nowrap; gap: 6px; } .pg-nums { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.pg { min-width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-weight: 600; }
+.pg.on { background: var(--primary); color: var(--primary-t); border-color: transparent; } .pg-gap { color: var(--muted); }
+.pg-info { margin-top: 6px; align-items: center; } .pg-size { width: auto; min-height: 36px; padding: 2px 8px; }
+.sel-bar { position: fixed; inset-inline: 10px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 30; background: var(--card); border: 2px solid var(--primary); border-radius: 14px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 8px; max-height: 45vh; overflow: auto; }
+.sel-info { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sel-actions .btn { flex: 1 1 auto; }
+.plist { padding-bottom: 8px; } .plist.has-sel { padding-bottom: 170px; }
+.prog { height: 10px; border-radius: 6px; background: var(--chip); overflow: hidden; margin: 8px 0; } .prog-fill { height: 100%; width: 0; background: var(--primary); transition: width .2s; }
+@media print { .sel-bar, .pager, .plist-head, .sel-tools { display: none !important; } }
